@@ -42,7 +42,7 @@
   "content_scripts": [
     {
       "js": [
-        "assets/content.ts-loader-BCEqkpHa.js"
+        "assets/content.ts-loader-DHNH7TjO.js"
       ],
       "matches": [
         "https://*.cvat.ai/*",
@@ -73,8 +73,8 @@
         "assets/schemas-njzct5Su.js",
         "assets/index-D5_ZH5vf.js",
         "assets/origin-validator--cNPonwa.js",
-        "assets/ortho-cuboid-editor-CTiUxoRP.js",
-        "assets/content.ts-BdiTRvs7.js"
+        "assets/ortho-cuboid-editor-XPcRADm3.js",
+        "assets/content.ts-CdnfxMVp.js"
       ]
     }
   ],
