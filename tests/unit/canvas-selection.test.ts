@@ -295,6 +295,14 @@ describe('CanvasSelectionController', () => {
     controller.dispose();
   });
 
+  it('select() takes only objects drawn on this frame', () => {
+    const { controller, entries } = setup();
+    expect(controller.select([2, 3, 99])).toBe(2);
+    expect(controller.ids().sort()).toEqual([2, 3]);
+    expect(entries[2]!.cuboid.setColor).toHaveBeenCalledWith(SELECTION_HIGHLIGHT_COLOR);
+    controller.dispose();
+  });
+
   it('opens the Meow menu on right-click inside the selection and leaves CVAT alone otherwise', () => {
     const { controller, shiftClick, fire, host } = setup();
     const before = fire('contextmenu', client(0.5, 0), { button: 2 });

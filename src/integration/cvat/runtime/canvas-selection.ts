@@ -164,6 +164,15 @@ export class CanvasSelectionController {
     else this.reapplyHighlight();
   }
 
+  /** Puts the given objects (drawn on this frame) into the selection; returns how many. */
+  public select(ids: readonly number[]): number {
+    if (!this.host.isEnabled()) return 0;
+    const drawn = this.host.getDrawnObjects();
+    const next = new Set(ids.filter((id) => !!drawn?.[id]));
+    this.setSelected(next);
+    return next.size;
+  }
+
   public refreshEnabled(): void {
     if (!this.host.isEnabled()) this.clear();
   }
