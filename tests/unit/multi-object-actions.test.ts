@@ -20,6 +20,8 @@ import {
   collectNeighborPins,
   type CvatStoreLike,
 } from '../../src/integration/cvat/runtime/cvat-annotation-write';
+import { applyTransform } from '../../src/integration/cvat/runtime/static-anchor';
+import type { StaticListEntry } from '../../src/integration/cvat/runtime/static-list-store';
 
 const LABEL = {
   id: 1,
@@ -929,5 +931,114 @@ describe('filters', () => {
     expect(w.dispatched).toHaveLength(0);
     expect(runner.filterHistory.size).toBe(0);
     expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('Ground truth'), 'error');
+  });
+});
+
+describe('static list actions', () => {
+  const A = [10, 0, 0, 0, 0, 0, 4, 2, 1.5];
+  const P = [20, 5, 1, 0, 0, 0.3, 3, 1, 1];
+  const MOVE = { theta: Math.PI / 2, tx: 3, ty: -1, tz: 0.2 };
+  const moved = (box: number[]) => applyTransform(MOVE, box)!.slice(0, 9);
+
+  // anchor track 4: keyframes 2, 7, 8, 9; target track 6: keyframes 2 and 10 (interpolated at 8)
+  function staticWorld() {
+    const w = createWorld({ frame: 2 });
+    const b = new FakeObject(4, 'track', w.history, 0);
+    b.shapes[2] = shapeish(A, {});
+    for (const f of [7, 8, 9]) b.shapes[f] = shapeish(moved(A), {});
+    const a = new FakeObject(6, 'track', w.history, 0);
+    a.shapes[2] = shapeish(P, {});
+    a.shapes[10] = shapeish([30, 5, 1, 0, 0, 0.3, 3, 1, 1], {});
+    w.objects.set(4, b);
+    w.objects.set(6, a);
+    let list: readonly StaticListEntry[] = [];
+    const toast = vi.fn();
+    const afterWrite = vi.fn();
+    const runner = new MultiObjectRunner({
+      getStore: () => w.store,
+      afterWrite,
+      toast,
+      staticList: { get: () => list, set: (next) => (list = next) },
+    });
+    return { ...w, a, b, runner, toast, afterWrite, list: () => list };
+  }
+
+  it('creates at a clear frame and aligns elsewhere as one undo step', async () => {
+    const w = staticWorld();
+    expect(await w.runner.run('static-create', [6], 4)).toBe(true);
+    expect(w.list().map((e) => [e.clientID, e.clearFrame])).toEqual([
+      [4, 2],
+      [6, 2],
+    ]);
+    w.frame.value = 8;
+    const before7 = [...w.a.snapshot(7).points];
+    const before8 = [...w.a.snapshot(8).points];
+    expect(await w.runner.run('static-align', [], 4)).toBe(true);
+    moved(P).forEach((v, i) => expect(w.a.snapshot(8).points[i]).toBeCloseTo(v));
+    expect(w.a.snapshot(7).points).toEqual(before7);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('xoay 90°'), 'success');
+    expect(w.job.annotations.saveStates).toHaveBeenCalledTimes(1);
+    await w.nativeStep('undo');
+    w.a.snapshot(8).points.forEach((v, i) => expect(v).toBeCloseTo(before8[i]!));
+  });
+
+  it('upserts through an anchor and refuses an anchor outside the list', async () => {
+    const w = staticWorld();
+    await w.runner.run('static-create', [], 4);
+    w.frame.value = 8;
+    expect(await w.runner.run('static-upsert', [4], 6)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('làm mốc'), 'error');
+    expect(await w.runner.run('static-upsert', [6], 4)).toBe(true);
+    const entry = w.list().find((e) => e.clientID === 6)!;
+    expect(entry).toMatchObject({ clearFrame: 8, via: 4, hops: 1 });
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('aborts align when the frame changes while reading a neighbour', async () => {
+    const w = staticWorld();
+    await w.runner.run('static-create', [6], 4);
+    w.frame.value = 8;
+    const original = w.job.annotations.get.getMockImplementation()!;
+    w.job.annotations.get.mockImplementation(async (f: number) => {
+      const states = await original(f);
+      if (f === 7) w.frame.value = 9;
+      return states;
+    });
+    expect(await w.runner.run('static-align', [], 4)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith('Đã đổi frame; hủy thao tác, chưa ghi.', 'error');
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('refuses a flipped anchor and blocks align, not list edits, in Review', async () => {
+    const w = staticWorld();
+    await w.runner.run('static-create', [6], 4);
+    w.frame.value = 8;
+    w.b.shapes[8]!.points[5] = w.b.shapes[8]!.points[5]! + Math.PI;
+    expect(await w.runner.run('static-align', [], 4)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('lật'), 'error');
+    w.b.shapes[8]!.points[5] = w.b.shapes[8]!.points[5]! - Math.PI;
+    (w.root.annotation as Record<string, unknown>).workspace = 'Review';
+    expect(await w.runner.run('static-align', [], 4)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('Review'), 'error');
+    expect(await w.runner.run('static-remove', [6], 4)).toBe(true);
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('offers static actions only when they apply', () => {
+    const ids = (a: Parameters<typeof availableActions>[0]) =>
+      availableActions(a)
+        .map((d) => d.id)
+        .filter((id) => id.startsWith('static-'));
+    const base = { selectionSize: 2, pair: false, hasSource: true, filterHistorySize: 0 };
+    expect(ids(base)).toEqual(['static-create']);
+    expect(ids({ ...base, staticListSize: 3, activeInList: false })).toEqual([]);
+    expect(ids({ ...base, staticListSize: 3, activeInList: true, selectedInList: 1 })).toEqual([
+      'static-upsert',
+      'static-remove',
+      'static-align',
+    ]);
+    expect(ids({ ...base, selectionSize: 0, staticListSize: 3, activeInList: true })).toEqual([
+      'static-align',
+    ]);
   });
 });

@@ -17,6 +17,8 @@ import {
   type WriteSummary,
 } from './cvat-annotation-write';
 import type { MeowToastKind } from './meow-toast';
+import type { StaticListEntry } from './static-list-store';
+import { planAlign, planCreate, planRemove, planUpsert, type StaticListError } from './static-list';
 
 export type MultiActionId =
   | 'swap-geometry'
@@ -33,12 +35,16 @@ export type MultiActionId =
   | 'sync-size-track'
   | 'add-surroundings'
   | 'set-source'
-  | 'clear';
+  | 'clear'
+  | 'static-create'
+  | 'static-upsert'
+  | 'static-remove'
+  | 'static-align';
 
 export interface MultiActionDef {
   readonly id: MultiActionId;
   readonly label: string;
-  readonly scope: 'pair' | 'cluster' | 'selection';
+  readonly scope: 'pair' | 'cluster' | 'selection' | 'static';
 }
 
 export const MULTI_ACTIONS: readonly MultiActionDef[] = [
@@ -62,6 +68,22 @@ export const MULTI_ACTIONS: readonly MultiActionDef[] = [
   { id: 'add-surroundings', label: 'Thêm vật thể xung quanh', scope: 'selection' },
   { id: 'set-source', label: 'Đặt làm gốc', scope: 'selection' },
   { id: 'clear', label: 'Bỏ chọn', scope: 'selection' },
+  {
+    id: 'static-create',
+    label: 'Tạo danh sách đứng yên từ các vật đang chọn (frame này)',
+    scope: 'static',
+  },
+  {
+    id: 'static-upsert',
+    label: 'Thêm / cập nhật vật đang chọn vào danh sách đứng yên, qua mốc đang active',
+    scope: 'static',
+  },
+  { id: 'static-remove', label: 'Bỏ vật đang chọn khỏi danh sách đứng yên', scope: 'static' },
+  {
+    id: 'static-align',
+    label: 'Căn mọi vật trong danh sách đứng yên theo mốc đang active (Alt+M)',
+    scope: 'static',
+  },
 ];
 
 /* ---------------------------------------------------------------- pure planning */
@@ -353,10 +375,24 @@ export interface ActionAvailability {
   readonly pair: boolean;
   readonly hasSource: boolean;
   readonly filterHistorySize: number;
+  /** Static list of the current job (0 when none). */
+  readonly staticListSize?: number;
+  /** The active object is in the static list. */
+  readonly activeInList?: boolean;
+  /** Selected objects (besides the active one) that are in the static list. */
+  readonly selectedInList?: number;
 }
 
 export function availableActions(ctx: ActionAvailability): MultiActionDef[] {
   return MULTI_ACTIONS.filter((def) => {
+    if (def.scope === 'static') {
+      const size = ctx.staticListSize ?? 0;
+      if (def.id === 'static-create') return size === 0 && ctx.selectionSize > 0;
+      if (def.id === 'static-upsert')
+        return size > 0 && !!ctx.activeInList && ctx.selectionSize > 0;
+      if (def.id === 'static-remove') return (ctx.selectedInList ?? 0) > 0;
+      return size > 0 && !!ctx.activeInList;
+    }
     if (def.scope === 'pair') return ctx.pair && (def.id !== 'sync-source-target' || ctx.hasSource);
     if (def.id === 'filter-restore') return ctx.filterHistorySize > 0;
     if (
@@ -392,6 +428,11 @@ export interface MultiActionHost {
   /** Called once after a batch finished writing and Redux was refreshed. */
   afterWrite: () => void;
   toast: (message: string, kind: MeowToastKind) => void;
+  /** Static list of the current job; absent when the feature is not wired. */
+  staticList?: {
+    get: () => readonly StaticListEntry[];
+    set: (next: readonly StaticListEntry[]) => void;
+  };
 }
 
 interface RunScope {
@@ -564,7 +605,9 @@ export class MultiObjectRunner {
     this.busy = true;
     try {
       const ctx = readCvatContext(this.host.getStore());
-      const isWrite = !id.startsWith('filter');
+      // Editing Meow's own static list never touches CVAT annotations, so Review may do it.
+      const isWrite =
+        !id.startsWith('filter') && (!id.startsWith('static-') || id === 'static-align');
       if (isWrite && ctx.workspace === 'Review') {
         this.host.toast('Không sửa được object trong workspace Review', 'error');
         return false;
@@ -604,6 +647,11 @@ export class MultiObjectRunner {
       case 'pin-bottom':
       case 'sync-size':
         return this.runCluster(id, selection, activeID);
+      case 'static-create':
+      case 'static-upsert':
+      case 'static-remove':
+      case 'static-align':
+        return this.runStatic(id, selection, activeID);
       case 'pin-bottom-forward':
       case 'sync-size-track':
         return this.runClusterFrames(id, selection, activeID);
@@ -903,6 +951,163 @@ export class MultiObjectRunner {
       notes
     );
     return total.written > 0;
+  }
+
+  private staticError(error: StaticListError): void {
+    const text: Record<StaticListError, string> = {
+      'anchor-not-in-list': 'Click một vật đã có trong danh sách làm mốc trước.',
+      'anchor-invalid': 'Mốc không có hộp 3D hợp lệ ở frame này (cần track, không outside).',
+      'anchor-size': 'Mốc đổi kích thước > 10% so với lúc lưu; kiểm tra lại mốc.',
+      'anchor-flip': 'Mốc có thể bị lật hướng so với frame kề; xoay mốc 180° hoặc chọn mốc khác.',
+    };
+    this.host.toast(text[error], 'error');
+  }
+
+  /** Static list actions. Only `static-align` writes CVAT annotations (through `commit`). */
+  private async runStatic(
+    id: 'static-create' | 'static-upsert' | 'static-remove' | 'static-align',
+    selection: readonly number[],
+    activeID: number | null
+  ): Promise<boolean> {
+    const store = this.host.staticList;
+    if (!store) {
+      this.host.toast('Danh sách đứng yên chưa sẵn sàng', 'error');
+      return false;
+    }
+    const scope = this.scope!;
+    const list = store.get();
+    const now = Date.now();
+    if (id === 'static-remove') {
+      const result = planRemove(list, selection);
+      if (!result.removed) {
+        this.host.toast('Không có vật nào đang chọn nằm trong danh sách', 'info');
+        return false;
+      }
+      store.set(result.list);
+      this.host.toast(`Đã bỏ ${result.removed} vật khỏi danh sách đứng yên`, 'success');
+      return true;
+    }
+    if (id === 'static-create') {
+      if (list.length) {
+        this.host.toast('Đã có danh sách; dùng Thêm / cập nhật, hoặc Xoá hết trên bảng', 'error');
+        return false;
+      }
+      const ids = [...new Set(activeID === null ? selection : [activeID, ...selection])];
+      const resolved = await this.resolveStates(ids);
+      if (!resolved) {
+        this.host.toast(ABORTED, 'error');
+        return false;
+      }
+      const { entries, skippedNotTrack } = planCreate(
+        [...resolved.states.values()],
+        scope.frame,
+        now
+      );
+      if (!entries.length) {
+        this.host.toast('Không có track cuboid hợp lệ trong vùng chọn', 'error');
+        return false;
+      }
+      store.set(entries);
+      this.host.toast(
+        `Đã tạo danh sách đứng yên: ${entries.length} vật (frame ${scope.frame})` +
+          (skippedNotTrack ? `; bỏ qua ${skippedNotTrack} vật không phải track` : ''),
+        'success'
+      );
+      return true;
+    }
+    if (activeID === null || !list.some((e) => e.clientID === activeID)) {
+      this.staticError('anchor-not-in-list');
+      return false;
+    }
+    if (id === 'static-upsert') {
+      const others = selection.filter((x) => x !== activeID);
+      if (!others.length) {
+        this.host.toast('Chưa chọn vật cần thêm (Shift+click hoặc Shift+kéo khung)', 'error');
+        return false;
+      }
+      const resolved = await this.resolveStates([activeID, ...others]);
+      if (!resolved) {
+        this.host.toast(ABORTED, 'error');
+        return false;
+      }
+      const anchor = resolved.states.get(activeID);
+      const result = anchor
+        ? planUpsert(
+            list,
+            anchor,
+            others.map((x) => resolved.states.get(x)).filter((s): s is CvatObjectStateLike => !!s),
+            scope.frame,
+            now
+          )
+        : ({ error: 'anchor-invalid' } as const);
+      if ('error' in result) {
+        this.staticError(result.error);
+        return false;
+      }
+      if (!result.added && !result.updated) {
+        this.host.toast('Không có track cuboid hợp lệ để thêm', 'error');
+        return false;
+      }
+      store.set(result.list);
+      this.host.toast(
+        `Đã thêm ${result.added}, cập nhật ${result.updated} vật qua mốc #${activeID} (frame ${scope.frame})` +
+          (result.skippedNotTrack ? `; bỏ qua ${result.skippedNotTrack} vật không phải track` : ''),
+        'success'
+      );
+      return true;
+    }
+
+    // static-align
+    const ids = list.map((e) => e.clientID);
+    const resolved = await this.resolveStates(ids.includes(activeID) ? ids : [activeID, ...ids]);
+    if (!resolved) {
+      this.host.toast(ABORTED, 'error');
+      return false;
+    }
+    const anchor = resolved.states.get(activeID);
+    if (!anchor) {
+      this.staticError('anchor-invalid');
+      return false;
+    }
+    const neighbors: number[][] = [];
+    for (const frame of [scope.frame - 1, scope.frame + 1]) {
+      if (frame < 0 || (scope.job.stopFrame !== undefined && frame > scope.job.stopFrame)) continue;
+      const states = await readFrameStates(scope.job, frame);
+      if (!this.isCurrent()) {
+        this.host.toast(ABORTED, 'error');
+        return false;
+      }
+      const at = states?.find((s) => s.clientID === activeID);
+      if (at && !at.outside && Array.isArray(at.points) && at.points.length >= 9)
+        neighbors.push(at.points.slice(0, 9));
+    }
+    const plan = planAlign(list, anchor, resolved.states, neighbors);
+    if ('error' in plan) {
+      this.staticError(plan.error);
+      return false;
+    }
+    if (!plan.writes.length) {
+      this.host.toast(
+        `Không có vật nào trong danh sách có mặt ở frame này (${plan.missing} vật vắng / outside)`,
+        'error'
+      );
+      return false;
+    }
+    const summary = await this.commit(plan.writes, false);
+    if (!summary) return false;
+    const notes: string[] = [];
+    if (plan.missing) notes.push(`${plan.missing} vật vắng / outside ở frame này`);
+    if (plan.nearSquare)
+      notes.push('mốc gần vuông: không phát hiện được lệch 90°, nên dùng mốc dài');
+    const degrees = Math.round((plan.theta * 180) / Math.PI);
+    const errorText = plan.errorAt1Deg.toFixed(1).replace('.', ',');
+    this.report(
+      summary,
+      `Đã căn ${summary.written} vật theo mốc #${activeID} (xoay ${degrees}°; sai ~${errorText} m nếu yaw mốc lệch 1°)`,
+      notes,
+      plan.missing > 0
+    );
+    return summary.written > 0;
   }
 
   private async runHidden(hide: boolean, selection: readonly number[]): Promise<boolean> {

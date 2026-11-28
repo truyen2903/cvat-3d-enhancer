@@ -554,6 +554,10 @@ export class CanvasSelectionController {
       'add-surroundings': 'Thêm xung quanh',
       'set-source': 'Đặt làm gốc',
       clear: 'Bỏ chọn',
+      'static-create': 'Tạo danh sách (frame này)',
+      'static-upsert': 'Thêm / cập nhật',
+      'static-remove': 'Bỏ khỏi danh sách',
+      'static-align': 'Căn theo mốc này',
     };
     return labels[id];
   }
