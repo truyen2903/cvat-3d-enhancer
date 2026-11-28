@@ -53,6 +53,7 @@ function setup(enabled = true) {
     4: entry(4, 0.8, -0.8), // (180, 180)
   };
   let active: number | null = 1;
+  let staticIds = new Set<number>();
   const host = {
     isEnabled: vi.fn(() => enabled),
     isIdle: vi.fn(() => true),
@@ -64,6 +65,7 @@ function setup(enabled = true) {
     restoreColor: vi.fn((e: CvatDrawnObjectEntry) => e.cuboid.setColor?.(e.data.labelColor!)),
     listUnfilteredFrameObjects: vi.fn(async (): Promise<PickableBox[] | null> => null),
     filterHistorySize: vi.fn(() => 0),
+    staticListInfo: vi.fn(() => ({ size: staticIds.size, ids: staticIds as ReadonlySet<number> })),
     runAction: vi.fn(async () => undefined),
     activate: vi.fn(),
     toast: vi.fn(),
@@ -110,6 +112,7 @@ function setup(enabled = true) {
     shiftClick,
     shiftDrag,
     setActive: (id: number | null) => (active = id),
+    setStatic: (ids: number[]) => (staticIds = new Set(ids)),
   };
 }
 
@@ -254,7 +257,7 @@ describe('CanvasSelectionController', () => {
     const menu = document.querySelector('[role="menu"]')!;
     expect(
       [...menu.querySelectorAll('[role="group"]')].map((group) => group.getAttribute('aria-label'))
-    ).toEqual(['Cặp', 'Lọc', 'Hiển thị', 'Theo gốc', 'Khác']);
+    ).toEqual(['Cặp', 'Lọc', 'Hiển thị', 'Theo gốc', 'Đứng yên', 'Khác']);
     expect(menu.querySelector('[data-action="filter-restore"]')).toBeNull();
     expect(menu.querySelector('[data-action="swap-attributes"]')?.getAttribute('title')).toContain(
       'attribute'
@@ -262,6 +265,33 @@ describe('CanvasSelectionController', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(controller.ids()).toEqual([2]);
+    controller.dispose();
+  });
+
+  it('shows the Đứng yên group according to the static list', () => {
+    const { controller, shiftClick, fire, setStatic } = setup();
+    shiftClick(client(0.5, 0));
+    const open = () => {
+      if (document.querySelector('[role="menu"]'))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      fire('contextmenu', client(0.5, 0), { button: 2 });
+      const group = document.querySelector('[role="group"][aria-label="Đứng yên"]');
+      return [...(group?.querySelectorAll('[data-action]') ?? [])].map((b) => [
+        b.getAttribute('data-action'),
+        b.textContent,
+      ]);
+    };
+    expect(open()).toEqual([['static-create', 'Tạo danh sách (frame này)']]);
+    setStatic([1, 2]);
+    expect(open()).toEqual([
+      ['static-upsert', 'Thêm / cập nhật'],
+      ['static-remove', 'Bỏ khỏi danh sách'],
+      ['static-align', 'Căn theo mốc này'],
+    ]);
+    setStatic([3]);
+    expect(open()).toEqual([]);
+    expect(document.querySelector('[data-action="place-by-anchor"]')).toBeNull();
+    expect(document.querySelector('.meow-selection-toolbar [data-action^="static-"]')).toBeNull();
     controller.dispose();
   });
 

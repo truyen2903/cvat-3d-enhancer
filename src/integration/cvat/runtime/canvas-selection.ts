@@ -53,6 +53,8 @@ export interface CanvasSelectionHost {
   /** Every non-outside object of the current frame from data already in the browser, or null. */
   listUnfilteredFrameObjects: () => Promise<PickableBox[] | null>;
   filterHistorySize: () => number;
+  /** Size and member ids of the current job's static list (optional: feature not wired). */
+  staticListInfo?: () => { size: number; ids: ReadonlySet<number> };
   runAction: (id: MultiActionId, ids: number[]) => Promise<void>;
   activate: (clientID: number) => void;
   toast: (message: string, kind: MeowToastKind) => void;
@@ -534,6 +536,20 @@ export class CanvasSelectionController {
       pair: resolvePair(ids, active) !== null,
       hasSource: active !== null,
       filterHistorySize: this.host.filterHistorySize(),
+      ...this.staticAvailability(ids, active),
+    };
+  }
+
+  private staticAvailability(
+    ids: readonly number[],
+    active: number | null
+  ): Pick<ActionAvailability, 'staticListSize' | 'activeInList' | 'selectedInList'> {
+    const info = this.host.staticListInfo?.();
+    if (!info) return {};
+    return {
+      staticListSize: info.size,
+      activeInList: active !== null && info.ids.has(active),
+      selectedInList: ids.filter((id) => id !== active && info.ids.has(id)).length,
     };
   }
 
@@ -691,6 +707,7 @@ export class CanvasSelectionController {
       ['Lọc', ['filter-only', 'filter-add', 'filter-restore']],
       ['Hiển thị', ['hide', 'show']],
       ['Theo gốc', ['pin-bottom', 'pin-bottom-forward', 'sync-size', 'sync-size-track']],
+      ['Đứng yên', ['static-create', 'static-upsert', 'static-remove', 'static-align']],
       ['Khác', ['add-surroundings', 'set-source', 'clear']],
     ];
     for (const [name, ids] of groups) {
