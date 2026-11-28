@@ -24,6 +24,7 @@ function memory(): Storage & { data: Map<string, string> } {
 
 const entry = (id: number, savedAt = id): StaticListEntry => ({
   clientID: id,
+  serverID: null,
   label: 'car',
   clearFrame: 3,
   box: [1, 2, 3, 0, 0, 0.5, 4, 2, 1.5],
@@ -86,5 +87,21 @@ describe('StaticListStore', () => {
     expect(new StaticListStore(storage).save('7', [entry(1)])).toBe(false);
     expect(new StaticListStore(null).load('7')).toEqual([]);
     expect(new StaticListStore(null).save('7', [entry(1)])).toBe(false);
+  });
+});
+
+describe('legacy and serverID entries', () => {
+  it('reads entries saved without serverID as null and keeps numeric serverIDs', () => {
+    const legacy = { ...entry(1) } as Record<string, unknown>;
+    delete legacy.serverID;
+    const parsed = parseEntries([
+      legacy,
+      { ...entry(2), serverID: 44 },
+      { ...entry(3), serverID: 'x' },
+    ]);
+    expect(parsed.map((e) => [e.clientID, e.serverID])).toEqual([
+      [1, null],
+      [2, 44],
+    ]);
   });
 });

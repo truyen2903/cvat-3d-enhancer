@@ -298,6 +298,7 @@ interface Shapeish {
 class FakeObject {
   public hidden = false;
   public lock = false;
+  public serverID?: number;
   public shapes: Record<number, Shapeish> = {};
   public constructor(
     public readonly clientID: number,
@@ -399,6 +400,9 @@ class FakeState {
   public readonly shapeType = 'cuboid';
   public readonly clientID: number;
   public readonly label = LABEL;
+  public get serverID(): number | undefined {
+    return this.model.serverID;
+  }
   public readonly outside = false;
   public readonly __internal: {
     save: (frame: number, state: FakeState) => FakeState;
@@ -960,7 +964,16 @@ describe('static list actions', () => {
       toast,
       staticList: { get: () => list, set: (next) => (list = next) },
     });
-    return { ...w, a, b, runner, toast, afterWrite, list: () => list };
+    return {
+      ...w,
+      a,
+      b,
+      runner,
+      toast,
+      afterWrite,
+      list: () => list,
+      setList: (next: readonly StaticListEntry[]) => (list = next),
+    };
   }
 
   it('creates at a clear frame and aligns elsewhere as one undo step', async () => {
@@ -1009,6 +1022,36 @@ describe('static list actions', () => {
     expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
   });
 
+  it('a second align within 10 s overrides the flip refusal', async () => {
+    const w = staticWorld();
+    await w.runner.run('static-create', [6], 4);
+    w.frame.value = 8;
+    for (const f of [7, 9]) w.b.shapes[f]!.points[5] = w.b.shapes[f]!.points[5]! + Math.PI;
+    expect(await w.runner.run('static-align', [], 4)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('lần nữa'), 'error');
+    expect(await w.runner.run('static-align', [], 4)).toBe(true);
+    moved(P).forEach((v, i) => expect(w.a.snapshot(8).points[i]).toBeCloseTo(v));
+  });
+
+  it('remaps a reloaded list by serverID before aligning', async () => {
+    const w = staticWorld();
+    await w.runner.run('static-create', [6], 4);
+    // simulate a reload: stored entries carry serverIDs but stale clientIDs
+    w.setList(
+      w.list().map((e) => ({ ...e, clientID: e.clientID + 100, serverID: e.clientID + 1000 }))
+    );
+    for (const o of [w.a, w.b]) o.serverID = o.clientID + 1000;
+    w.frame.value = 8;
+    expect(await w.runner.run('static-align', [], 4)).toBe(true);
+    expect(
+      w
+        .list()
+        .map((e) => e.clientID)
+        .sort()
+    ).toEqual([4, 6]);
+    moved(P).forEach((v, i) => expect(w.a.snapshot(8).points[i]).toBeCloseTo(v));
+  });
+
   it('refuses a flipped anchor and blocks align, not list edits, in Review', async () => {
     const w = staticWorld();
     await w.runner.run('static-create', [6], 4);
@@ -1031,7 +1074,7 @@ describe('static list actions', () => {
         .filter((id) => id.startsWith('static-'));
     const base = { selectionSize: 2, pair: false, hasSource: true, filterHistorySize: 0 };
     expect(ids(base)).toEqual(['static-create']);
-    expect(ids({ ...base, staticListSize: 3, activeInList: false })).toEqual([]);
+    expect(ids({ ...base, staticListSize: 3, activeInList: false })).toEqual(['static-upsert']);
     expect(ids({ ...base, staticListSize: 3, activeInList: true, selectedInList: 1 })).toEqual([
       'static-upsert',
       'static-remove',

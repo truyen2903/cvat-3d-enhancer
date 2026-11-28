@@ -164,6 +164,11 @@ export class CanvasSelectionController {
     else this.reapplyHighlight();
   }
 
+  /** The active object is about to change to `id` on purpose (Meow UI): keep the selection. */
+  public expectActive(id: number): void {
+    if (this.selected.size > 0) this.expectedActive = id;
+  }
+
   /** Puts the given objects (drawn on this frame) into the selection; returns how many. */
   public select(ids: readonly number[]): number {
     if (!this.host.isEnabled()) return 0;

@@ -5,6 +5,7 @@ import {
   planCreate,
   planRemove,
   planUpsert,
+  remapEntries,
 } from '../../src/integration/cvat/runtime/static-list';
 import {
   applyTransform,
@@ -36,7 +37,16 @@ describe('planCreate / planRemove', () => {
       100
     );
     expect(entries).toEqual([
-      { clientID: 1, label: 'car', clearFrame: 7, box: A, via: null, hops: 0, savedAt: 100 },
+      {
+        clientID: 1,
+        serverID: null,
+        label: 'car',
+        clearFrame: 7,
+        box: A,
+        via: null,
+        hops: 0,
+        savedAt: 100,
+      },
     ]);
     expect(skippedNotTrack).toBe(2);
   });
@@ -84,7 +94,7 @@ describe('planAlign', () => {
     const pNow = at(ROT90, P);
     const near = [...pNow];
     near[5] = pNow[5]! - 2 * Math.PI; // CVAT stored the same heading as a negative angle
-    const states = new Map([[2, track(2, near)]]);
+    const states = [track(2, near)];
     const result = planAlign(entries, track(1, at(ROT90, A)), states, []);
     if ('error' in result) throw new Error(result.error);
     expect(result.theta).toBeCloseTo(Math.PI / 2);
@@ -105,10 +115,7 @@ describe('planAlign', () => {
     const result = planAlign(
       up.list,
       track(2, at(SHIFT, P)),
-      new Map([
-        [1, track(1, at(SHIFT, A))],
-        [3, track(3, [0, 0, 0, 0, 0, 0, 2, 1, 1.2])],
-      ]),
+      [track(1, at(SHIFT, A)), track(3, [0, 0, 0, 0, 0, 0, 2, 1, 1.2])],
       []
     );
     if ('error' in result) throw new Error(result.error);
@@ -119,7 +126,7 @@ describe('planAlign', () => {
   it('refuses a flipped anchor only when every neighbour disagrees', () => {
     const { entries } = planCreate([track(1, A), track(2, P)], 2, 0);
     const anchor = track(1, at(ROT90, A));
-    const states = new Map([[2, track(2, at(ROT90, P))]]);
+    const states = [track(2, at(ROT90, P))];
     const flipped = at({ ...ROT90, theta: ROT90.theta + Math.PI }, A);
     const ok = at({ ...ROT90, theta: ROT90.theta + 0.02 }, A);
     expect(planAlign(entries, anchor, states, [flipped])).toEqual({ error: 'anchor-flip' });
@@ -132,15 +139,88 @@ describe('planAlign', () => {
   it('counts entries missing or outside on this frame and flags near-square anchors', () => {
     const square = [10, 0, 0, 0, 0, 0, 2, 1.9, 1.5];
     const { entries } = planCreate([track(1, square), track(2, P), track(3, Y)], 2, 0);
-    const result = planAlign(
-      entries,
-      track(1, square),
-      new Map([[3, track(3, Y, { outside: true })]]),
-      []
-    );
+    const result = planAlign(entries, track(1, square), [track(3, Y, { outside: true })], []);
     if ('error' in result) throw new Error(result.error);
     expect(result.writes).toHaveLength(0);
     expect(result.missing).toBe(2);
     expect(result.nearSquare).toBe(true);
+  });
+});
+
+describe('identity across reloads (serverID) and guards', () => {
+  it('remaps clientIDs by serverID and fills serverID for same-session entries', () => {
+    const { entries } = planCreate([track(1, A, { serverID: 501 }), track(2, P)], 2, 0);
+    expect(entries.map((e) => e.serverID)).toEqual([501, null]);
+    // after a reload cvat-core numbered the same objects differently
+    const after = [track(7, A, { serverID: 501 }), track(2, P, { serverID: 777 })];
+    const { list, changed } = remapEntries(entries, after);
+    expect(changed).toBe(true);
+    expect(list.map((e) => [e.clientID, e.serverID])).toEqual([
+      [7, 501],
+      [2, 777],
+    ]);
+    expect(remapEntries(list, after).changed).toBe(false);
+  });
+
+  it('align never writes an entry onto an object with another label or identity', () => {
+    const { entries } = planCreate(
+      [track(1, A, { serverID: 10 }), track(2, P, { serverID: 20 })],
+      2,
+      0
+    );
+    const stranger = track(2, at(ROT90, P), { serverID: 99 });
+    const truck = track(3, at(ROT90, P), { serverID: 20, label: { name: 'truck' } });
+    const result = planAlign(
+      entries,
+      track(1, at(ROT90, A), { serverID: 10 }),
+      [stranger, truck],
+      []
+    );
+    if ('error' in result) throw new Error(result.error);
+    expect(result.writes).toHaveLength(0);
+    expect(result.mismatched).toBe(1);
+    expect(result.missing).toBe(0);
+  });
+
+  it('align finds the entry by serverID when clientIDs shifted', () => {
+    const { entries } = planCreate(
+      [track(1, A, { serverID: 10 }), track(2, P, { serverID: 20 })],
+      2,
+      0
+    );
+    const result = planAlign(
+      entries,
+      track(5, at(ROT90, A), { serverID: 10 }),
+      [track(9, at(ROT90, P), { serverID: 20 })],
+      []
+    );
+    if ('error' in result) throw new Error(result.error);
+    expect(result.writes.map((w) => w.state.clientID)).toEqual([9]);
+  });
+
+  it('upsert refuses a flipped anchor unless allowed and reports θ', () => {
+    const { entries } = planCreate([track(1, A)], 2, 0);
+    const anchor = track(1, at(ROT90, A));
+    const flipped = at({ ...ROT90, theta: ROT90.theta + Math.PI }, A);
+    expect(planUpsert(entries, anchor, [track(3, at(ROT90, Y))], 5, 0, [flipped])).toEqual({
+      error: 'anchor-flip',
+    });
+    const ok = planUpsert(entries, anchor, [track(3, at(ROT90, Y))], 5, 0, [flipped], true);
+    if ('error' in ok) throw new Error(ok.error);
+    expect(ok.theta).toBeCloseTo(Math.PI / 2);
+    expect(ok.nearSquare).toBe(false);
+  });
+
+  it('align with allowFlip ignores the neighbour check', () => {
+    const { entries } = planCreate([track(1, A), track(2, P)], 2, 0);
+    const flipped = at({ ...ROT90, theta: ROT90.theta + Math.PI }, A);
+    const result = planAlign(
+      entries,
+      track(1, at(ROT90, A)),
+      [track(2, at(ROT90, P))],
+      [flipped],
+      true
+    );
+    expect('writes' in result).toBe(true);
   });
 });

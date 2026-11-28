@@ -5,7 +5,10 @@
  */
 
 export interface StaticListEntry {
+  /** cvat-core clientID of this page load; remapped from serverID after a reload. */
   readonly clientID: number;
+  /** Server id (stable across reloads); null until the object was saved. */
+  readonly serverID: number | null;
   readonly label: string;
   /** Frame the user marked as the clearest for this object. */
   readonly clearFrame: number;
@@ -38,6 +41,8 @@ function parseEntry(raw: unknown): StaticListEntry | null {
   const r = record(raw);
   if (!r) return null;
   const { clientID, label, clearFrame, box, via, hops, savedAt } = r;
+  const serverID = r.serverID === undefined || r.serverID === null ? null : r.serverID;
+  if (serverID !== null && !isFrame(serverID)) return null;
   if (!isFrame(clientID) || !isFrame(clearFrame) || !isFrame(hops)) return null;
   if (typeof label !== 'string' || label.length > 200) return null;
   if (via !== null && !isFrame(via)) return null;
@@ -45,7 +50,16 @@ function parseEntry(raw: unknown): StaticListEntry | null {
   if (!Array.isArray(box) || box.length !== 9) return null;
   if (!box.every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
   if (!((box[6] as number) > 0 && (box[7] as number) > 0 && (box[8] as number) > 0)) return null;
-  return { clientID, label, clearFrame, box: [...(box as number[])], via, hops, savedAt };
+  return {
+    clientID,
+    serverID,
+    label,
+    clearFrame,
+    box: [...(box as number[])],
+    via,
+    hops,
+    savedAt,
+  };
 }
 
 /** Valid entries only; a later duplicate clientID replaces an earlier one. */

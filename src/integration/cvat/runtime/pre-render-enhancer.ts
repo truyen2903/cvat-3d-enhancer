@@ -139,6 +139,8 @@ export interface CvatSerializedTrack {
 
 export interface CvatObjectStateLike {
   clientID?: number | null;
+  /** cvat-core server id; stable across reloads, absent until the object was saved. */
+  serverID?: number | null;
   frame?: number;
   objectType?: string;
   shapeType?: string;

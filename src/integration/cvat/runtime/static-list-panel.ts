@@ -5,6 +5,8 @@
  * All page-derived text goes through textContent.
  */
 import type { MeowToastKind } from './meow-toast';
+import type { CvatObjectStateLike } from './pre-render-enhancer';
+import { remapEntries } from './static-list';
 import { decorateMeowSurface, ensureMeowStyle } from './meow-ui';
 import type { StaticListEntry, StaticListStore } from './static-list-store';
 
@@ -12,8 +14,8 @@ export interface StaticListPanelHost {
   getJobId: () => string | null;
   getFrame: () => number | null;
   getActiveClientID: () => number | null;
-  /** clientIDs present (inside) on the current frame, from cvat-core memory; null if unknown. */
-  listPresent: () => Promise<ReadonlySet<number> | null>;
+  /** Every object of the current frame (outside included) from cvat-core memory; null if unknown. */
+  listFrame: () => Promise<readonly CvatObjectStateLike[] | null>;
   activate: (clientID: number) => void;
   runAlign: () => Promise<void>;
   selectAll: (ids: readonly number[]) => void;
@@ -62,6 +64,12 @@ export class StaticListPanel {
     if (this.disposed) return;
     this.entries = [...next];
     this.confirmingClear = false;
+    // A list can be created before the first Redux update reached the panel.
+    if (this.jobId === null) this.jobId = this.host.getJobId();
+    if (this.jobId === null && !this.saveWarned) {
+      this.saveWarned = true;
+      this.host.toast('Chưa xác định được job; danh sách đứng yên sẽ không được lưu.', 'error');
+    }
     if (this.jobId !== null && !this.store.save(this.jobId, this.entries) && !this.saveWarned) {
       this.saveWarned = true;
       this.host.toast(
@@ -108,9 +116,23 @@ export class StaticListPanel {
     if (!this.entries.length) return;
     const token = ++this.presenceToken;
     void this.host
-      .listPresent()
-      .then((ids) => {
+      .listFrame()
+      .then((states) => {
         if (token !== this.presenceToken || this.disposed) return;
+        if (!states) {
+          this.present = null;
+          this.render();
+          return;
+        }
+        // Re-bind entries saved in another page load (clientIDs are per load).
+        const remapped = remapEntries(this.entries, states);
+        if (remapped.changed) {
+          this.entries = remapped.list;
+          if (this.jobId !== null) this.store.save(this.jobId, this.entries);
+        }
+        const ids = new Set<number>();
+        for (const state of states)
+          if (typeof state.clientID === 'number' && !state.outside) ids.add(state.clientID);
         this.present = ids;
         this.render();
       })

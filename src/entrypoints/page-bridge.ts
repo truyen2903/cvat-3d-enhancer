@@ -414,15 +414,12 @@ export class PageBridgeRuntimeHost {
         getJobId: () => this.currentJobId(),
         getFrame: () => readCvatContext(this.reduxStore).frame,
         getActiveClientID: () => this.getActiveNumericClientId(),
-        listPresent: async () => {
-          const states = await readUnfilteredFrameStates(this.reduxStore);
-          if (!states) return null;
-          const ids = new Set<number>();
-          for (const state of states)
-            if (typeof state.clientID === 'number' && !state.outside) ids.add(state.clientID);
-          return ids;
+        listFrame: () => readUnfilteredFrameStates(this.reduxStore),
+        activate: (clientID) => {
+          // Picking an anchor in the panel must not drop a Shift-selection made for "Thêm".
+          this.selection?.expectActive(clientID);
+          activateObject(clientID);
         },
-        activate: activateObject,
         runAlign: async () => {
           await multiRunner.run('static-align', [], this.getActiveNumericClientId());
         },

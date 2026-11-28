@@ -10,6 +10,7 @@ import {
 
 const entry = (id: number, extra: Partial<StaticListEntry> = {}): StaticListEntry => ({
   clientID: id,
+  serverID: null,
   label: 'car',
   clearFrame: 3,
   box: [1, 2, 3, 0, 0, 0, 4, 2, 1.5],
@@ -32,14 +33,13 @@ function setup() {
   document.body.innerHTML = '<div class="cvat-canvas3d-perspective"><canvas></canvas></div>';
   const store = new StaticListStore(memoryStorage());
   const state = { job: '7' as string | null, frame: 5, active: 1 as number | null };
-  let present: (ids: ReadonlySet<number>) => void = () => undefined;
+  type FrameState = { clientID: number; serverID?: number; outside?: boolean };
+  let present: (states: FrameState[]) => void = () => undefined;
   const host = {
     getJobId: vi.fn(() => state.job),
     getFrame: vi.fn(() => state.frame),
     getActiveClientID: vi.fn(() => state.active),
-    listPresent: vi.fn(
-      () => new Promise<ReadonlySet<number> | null>((resolve) => (present = resolve))
-    ),
+    listFrame: vi.fn(() => new Promise<FrameState[] | null>((resolve) => (present = resolve))),
     activate: vi.fn(),
     runAlign: vi.fn(async () => undefined),
     selectAll: vi.fn(),
@@ -51,11 +51,12 @@ function setup() {
     host,
     store,
     state,
-    resolvePresent: (ids: number[]) => present(new Set(ids)),
+    resolvePresent: (ids: number[]) => present(ids.map((clientID) => ({ clientID }))),
+    resolveStates: (states: FrameState[]) => present(states),
     /** Resolver of the latest presence request, captured now. */
     takeResolver: () => {
       const resolve = present;
-      return (ids: number[]) => resolve(new Set(ids));
+      return (ids: number[]) => resolve(ids.map((clientID) => ({ clientID })));
     },
   };
 }
@@ -91,6 +92,14 @@ describe('StaticListPanel', () => {
     expect(rows()[2]!.querySelector('.meow-static-list-warn')).not.toBeNull();
     expect(rows()[1]!.querySelector('.meow-static-list-warn')).toBeNull();
     expect(rows()[0]!.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('persists a list created before the first Redux update', () => {
+    const { panel, store } = setup();
+    panel.set([entry(1)]);
+    expect(store.load('7').map((e) => e.clientID)).toEqual([1]);
+    panel.contextChanged(5, 1);
+    expect(panel.get().map((e) => e.clientID)).toEqual([1]);
   });
 
   it('persists per job and reloads when the job changes', () => {
@@ -167,6 +176,23 @@ describe('StaticListPanel', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(rows().map((r) => r.dataset.present)).toEqual(['false', 'true']);
+  });
+
+  it('re-binds stale clientIDs by serverID before the anchor button is used', async () => {
+    const { panel, host, store, resolveStates } = setup();
+    store.save('7', [entry(15, { serverID: 900 }), entry(16, { serverID: 901 })]);
+    panel.contextChanged(5, 1);
+    resolveStates([
+      { clientID: 3, serverID: 900 },
+      { clientID: 4, serverID: 901, outside: true },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(panel.get().map((e) => e.clientID)).toEqual([3, 4]);
+    expect(store.load('7').map((e) => e.clientID)).toEqual([3, 4]);
+    expect(rows().map((r) => r.dataset.present)).toEqual(['true', 'false']);
+    button('Làm mốc #3')!.click();
+    expect(host.activate).toHaveBeenCalledWith(3);
   });
 
   it('collapses, uses real buttons and cleans up on dispose', () => {

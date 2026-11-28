@@ -18,7 +18,14 @@ import {
 } from './cvat-annotation-write';
 import type { MeowToastKind } from './meow-toast';
 import type { StaticListEntry } from './static-list-store';
-import { planAlign, planCreate, planRemove, planUpsert, type StaticListError } from './static-list';
+import {
+  planAlign,
+  planCreate,
+  planRemove,
+  planUpsert,
+  remapEntries,
+  type StaticListError,
+} from './static-list';
 
 export type MultiActionId =
   | 'swap-geometry'
@@ -388,8 +395,8 @@ export function availableActions(ctx: ActionAvailability): MultiActionDef[] {
     if (def.scope === 'static') {
       const size = ctx.staticListSize ?? 0;
       if (def.id === 'static-create') return size === 0 && ctx.selectionSize > 0;
-      if (def.id === 'static-upsert')
-        return size > 0 && !!ctx.activeInList && ctx.selectionSize > 0;
+      // Shown without a listed anchor too, so the toast can explain what is missing.
+      if (def.id === 'static-upsert') return size > 0 && ctx.selectionSize > 0;
       if (def.id === 'static-remove') return (ctx.selectedInList ?? 0) > 0;
       return size > 0 && !!ctx.activeInList;
     }
@@ -953,14 +960,43 @@ export class MultiObjectRunner {
     return total.written > 0;
   }
 
-  private staticError(error: StaticListError): void {
+  /** Anchor + frame for which the next static action may ignore the neighbour flip check. */
+  private flipOverride: { anchor: number; frame: number; until: number } | null = null;
+
+  private staticError(error: StaticListError, anchor?: number): void {
     const text: Record<StaticListError, string> = {
       'anchor-not-in-list': 'Click một vật đã có trong danh sách làm mốc trước.',
       'anchor-invalid': 'Mốc không có hộp 3D hợp lệ ở frame này (cần track, không outside).',
       'anchor-size': 'Mốc đổi kích thước > 10% so với lúc lưu; kiểm tra lại mốc.',
-      'anchor-flip': 'Mốc có thể bị lật hướng so với frame kề; xoay mốc 180° hoặc chọn mốc khác.',
+      'anchor-flip':
+        'Mốc lệch hướng > 90° so với frame kề (có thể bị lật). Nếu bạn đã xoay mốc đúng, chạy lại lần nữa trong 10 giây để vẫn thực hiện.',
+      'anchor-mismatch': 'Mốc không còn khớp label đã lưu (ID đã đổi?); chọn mốc khác.',
     };
+    if (error === 'anchor-flip' && anchor !== undefined && this.scope)
+      this.flipOverride = { anchor, frame: this.scope.frame, until: Date.now() + 10_000 };
     this.host.toast(text[error], 'error');
+  }
+
+  /** One-shot: true when the user repeats the action right after an `anchor-flip` refusal. */
+  private takeFlipOverride(anchor: number): boolean {
+    const o = this.flipOverride;
+    this.flipOverride = null;
+    return !!o && o.anchor === anchor && o.frame === this.scope?.frame && Date.now() < o.until;
+  }
+
+  /** Anchor boxes on f−1 / f+1 (pre-label or interpolated) for the flip check; null if aborted. */
+  private async neighborAnchors(anchor: number): Promise<number[][] | null> {
+    const scope = this.scope!;
+    const boxes: number[][] = [];
+    for (const frame of [scope.frame - 1, scope.frame + 1]) {
+      if (frame < 0 || (scope.job.stopFrame !== undefined && frame > scope.job.stopFrame)) continue;
+      const states = await readFrameStates(scope.job, frame);
+      if (!this.isCurrent()) return null;
+      const at = states?.find((s) => s.clientID === anchor);
+      if (at && !at.outside && Array.isArray(at.points) && at.points.length >= 9)
+        boxes.push(at.points.slice(0, 9));
+    }
+    return boxes;
   }
 
   /** Static list actions. Only `static-align` writes CVAT annotations (through `commit`). */
@@ -975,8 +1011,23 @@ export class MultiObjectRunner {
       return false;
     }
     const scope = this.scope!;
-    const list = store.get();
     const now = Date.now();
+    // Every object of this frame, outside tracks included: re-binds a reloaded list to this load.
+    const all = await readFrameStates(scope.job, scope.frame);
+    if (!this.isCurrent() || !all) {
+      this.host.toast(all ? ABORTED : 'Không đọc được object của frame hiện tại', 'error');
+      return false;
+    }
+    let list = store.get();
+    const remapped = remapEntries(list, all);
+    if (remapped.changed) {
+      store.set(remapped.list);
+      list = remapped.list;
+    }
+    const byId = new Map<number, CvatObjectStateLike>();
+    for (const state of all)
+      if (typeof state.clientID === 'number') byId.set(state.clientID, state);
+
     if (id === 'static-remove') {
       const result = planRemove(list, selection);
       if (!result.removed) {
@@ -993,16 +1044,8 @@ export class MultiObjectRunner {
         return false;
       }
       const ids = [...new Set(activeID === null ? selection : [activeID, ...selection])];
-      const resolved = await this.resolveStates(ids);
-      if (!resolved) {
-        this.host.toast(ABORTED, 'error');
-        return false;
-      }
-      const { entries, skippedNotTrack } = planCreate(
-        [...resolved.states.values()],
-        scope.frame,
-        now
-      );
+      const states = ids.map((x) => byId.get(x)).filter((s): s is CvatObjectStateLike => !!s);
+      const { entries, skippedNotTrack } = planCreate(states, scope.frame, now);
       if (!entries.length) {
         this.host.toast('Không có track cuboid hợp lệ trong vùng chọn', 'error');
         return false;
@@ -1010,38 +1053,36 @@ export class MultiObjectRunner {
       store.set(entries);
       this.host.toast(
         `Đã tạo danh sách đứng yên: ${entries.length} vật (frame ${scope.frame})` +
-          (skippedNotTrack ? `; bỏ qua ${skippedNotTrack} vật không phải track` : ''),
+          (skippedNotTrack ? `; bỏ qua ${skippedNotTrack} vật không hợp lệ / outside` : ''),
         'success'
       );
       return true;
     }
-    if (activeID === null || !list.some((e) => e.clientID === activeID)) {
+    const anchor = activeID === null ? undefined : byId.get(activeID);
+    if (activeID === null || !anchor || !list.some((e) => e.clientID === activeID)) {
       this.staticError('anchor-not-in-list');
       return false;
     }
+    const neighbors = await this.neighborAnchors(activeID);
+    if (!neighbors) {
+      this.host.toast(ABORTED, 'error');
+      return false;
+    }
+    const allowFlip = this.takeFlipOverride(activeID);
+    const degreesOf = (theta: number): number => Math.round((theta * 180) / Math.PI);
+
     if (id === 'static-upsert') {
-      const others = selection.filter((x) => x !== activeID);
+      const others = selection
+        .filter((x) => x !== activeID)
+        .map((x) => byId.get(x))
+        .filter((s): s is CvatObjectStateLike => !!s);
       if (!others.length) {
         this.host.toast('Chưa chọn vật cần thêm (Shift+click hoặc Shift+kéo khung)', 'error');
         return false;
       }
-      const resolved = await this.resolveStates([activeID, ...others]);
-      if (!resolved) {
-        this.host.toast(ABORTED, 'error');
-        return false;
-      }
-      const anchor = resolved.states.get(activeID);
-      const result = anchor
-        ? planUpsert(
-            list,
-            anchor,
-            others.map((x) => resolved.states.get(x)).filter((s): s is CvatObjectStateLike => !!s),
-            scope.frame,
-            now
-          )
-        : ({ error: 'anchor-invalid' } as const);
+      const result = planUpsert(list, anchor, others, scope.frame, now, neighbors, allowFlip);
       if ('error' in result) {
-        this.staticError(result.error);
+        this.staticError(result.error, activeID);
         return false;
       }
       if (!result.added && !result.updated) {
@@ -1049,63 +1090,44 @@ export class MultiObjectRunner {
         return false;
       }
       store.set(result.list);
+      const notes: string[] = [];
+      if (result.skippedNotTrack)
+        notes.push(`bỏ qua ${result.skippedNotTrack} vật không hợp lệ / outside`);
+      if (result.nearSquare) notes.push('mốc gần vuông: không phát hiện được lệch 90°');
       this.host.toast(
-        `Đã thêm ${result.added}, cập nhật ${result.updated} vật qua mốc #${activeID} (frame ${scope.frame})` +
-          (result.skippedNotTrack ? `; bỏ qua ${result.skippedNotTrack} vật không phải track` : ''),
+        `Đã thêm ${result.added}, cập nhật ${result.updated} vật qua mốc #${activeID} (frame ${scope.frame}; xoay ${degreesOf(result.theta)}° so với lúc tạo)` +
+          (notes.length ? `; ${notes.join(', ')}` : ''),
         'success'
       );
       return true;
     }
 
     // static-align
-    const ids = list.map((e) => e.clientID);
-    const resolved = await this.resolveStates(ids.includes(activeID) ? ids : [activeID, ...ids]);
-    if (!resolved) {
-      this.host.toast(ABORTED, 'error');
-      return false;
-    }
-    const anchor = resolved.states.get(activeID);
-    if (!anchor) {
-      this.staticError('anchor-invalid');
-      return false;
-    }
-    const neighbors: number[][] = [];
-    for (const frame of [scope.frame - 1, scope.frame + 1]) {
-      if (frame < 0 || (scope.job.stopFrame !== undefined && frame > scope.job.stopFrame)) continue;
-      const states = await readFrameStates(scope.job, frame);
-      if (!this.isCurrent()) {
-        this.host.toast(ABORTED, 'error');
-        return false;
-      }
-      const at = states?.find((s) => s.clientID === activeID);
-      if (at && !at.outside && Array.isArray(at.points) && at.points.length >= 9)
-        neighbors.push(at.points.slice(0, 9));
-    }
-    const plan = planAlign(list, anchor, resolved.states, neighbors);
+    const plan = planAlign(list, anchor, all, neighbors, allowFlip);
     if ('error' in plan) {
-      this.staticError(plan.error);
+      this.staticError(plan.error, activeID);
       return false;
     }
+    const notes: string[] = [];
+    if (plan.missing) notes.push(`${plan.missing} vật vắng / outside ở frame này`);
+    if (plan.mismatched) notes.push(`${plan.mismatched} vật không khớp label đã lưu nên không ghi`);
     if (!plan.writes.length) {
       this.host.toast(
-        `Không có vật nào trong danh sách có mặt ở frame này (${plan.missing} vật vắng / outside)`,
+        `Không có vật nào để căn (${notes.join(', ') || 'danh sách chỉ có mốc'})`,
         'error'
       );
       return false;
     }
     const summary = await this.commit(plan.writes, false);
     if (!summary) return false;
-    const notes: string[] = [];
-    if (plan.missing) notes.push(`${plan.missing} vật vắng / outside ở frame này`);
     if (plan.nearSquare)
       notes.push('mốc gần vuông: không phát hiện được lệch 90°, nên dùng mốc dài');
-    const degrees = Math.round((plan.theta * 180) / Math.PI);
     const errorText = plan.errorAt1Deg.toFixed(1).replace('.', ',');
     this.report(
       summary,
-      `Đã căn ${summary.written} vật theo mốc #${activeID} (xoay ${degrees}°; sai ~${errorText} m nếu yaw mốc lệch 1°)`,
+      `Đã căn ${summary.written} vật theo mốc #${activeID} (xoay ${degreesOf(plan.theta)}°; sai ~${errorText} m nếu yaw mốc lệch 1°)`,
       notes,
-      plan.missing > 0
+      plan.missing > 0 || plan.mismatched > 0
     );
     return summary.written > 0;
   }

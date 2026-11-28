@@ -288,10 +288,23 @@ describe('CanvasSelectionController', () => {
       ['static-remove', 'Bỏ khỏi danh sách'],
       ['static-align', 'Căn theo mốc này'],
     ]);
+    // a list exists but the active object is not in it: upsert stays visible, its toast guides
     setStatic([3]);
-    expect(open()).toEqual([]);
+    expect(open()).toEqual([['static-upsert', 'Thêm / cập nhật']]);
     expect(document.querySelector('[data-action="place-by-anchor"]')).toBeNull();
     expect(document.querySelector('.meow-selection-toolbar [data-action^="static-"]')).toBeNull();
+    controller.dispose();
+  });
+
+  it('keeps the selection when the active object is changed through expectActive()', () => {
+    const { controller, shiftClick, setActive } = setup();
+    shiftClick(client(0.5, 0));
+    controller.expectActive(3);
+    setActive(3);
+    controller.contextChanged(5, 3);
+    expect(controller.ids()).toEqual([2]);
+    controller.contextChanged(5, 4);
+    expect(controller.ids()).toEqual([]);
     controller.dispose();
   });
 
