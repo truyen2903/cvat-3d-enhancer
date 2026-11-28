@@ -1,115 +1,120 @@
 /**
- * Static anchor math for ego-frame LiDAR jobs: two static objects keep their relative pose, so a
- * target A at the current frame f follows from anchor B at f and both boxes at a reference frame K.
+ * Scene transforms for ego-frame LiDAR jobs. Static objects all move by the same rigid motion
+ * between frames; Meow estimates it from one anchor box as a rotation θ about the world z axis
+ * plus a translation (yaw-only: vehicle pitch / roll between frames is not compensated).
  *
- * Yaw-only (no roll/pitch noise amplification), cuboid points `[x, y, z, rx, ry, rz, L, W, H, …]`:
- *   Δψ    = wrapPi(ψB_f − ψB_K)
- *   xyA_f = xyB_f + Rot(Δψ) · (xyA_K − xyB_K)
- *   zA_f  = zA_K + (zB_f − zB_K)
- *   rzA_f = wrapYaw(ψA_K + Δψ); rx, ry, L, W, H of A_K; tail `points[9…]` of A_f.
- * Equivalent to A_f = (M_B_f · M_B_K⁻¹) · A_K when rx = ry = 0.
+ * Applying T = (θ, t) to a cuboid `[x, y, z, rx, ry, rz, L, W, H, …]`:
+ *   c′ = Rz(θ)·c + t
+ *   R′ = Rz(θ)·R(rx, ry, rz)   (Euler XYZ as THREE / CVAT), back to Euler with matrixToEulerXYZ
+ * so tilted boxes keep their tilt relative to the scene. θ comes from the anchor's front axis
+ * projected on the xy plane, which equals the world-z rotation even for a tilted anchor.
  */
-import type { CvatObjectStateLike } from './pre-render-enhancer';
 import { wrapYaw } from './track-editing';
+import {
+  axisAngleMatrix,
+  eulerXYZToMatrix,
+  matrixToEulerXYZ,
+  multiplyMat3,
+} from './ortho-cuboid-editor';
 
-/** Relative change of any anchor dimension between K and f above which the anchor is refused. */
+/** Relative change of any anchor dimension above which the anchor is refused. */
 export const ANCHOR_SIZE_TOLERANCE = 0.1;
-/** Anchor yaw change above which a heading flip is assumed. */
-export const ANCHOR_MAX_YAW_DELTA = (3 * Math.PI) / 4;
+/** |L − W| / max(L, W) below which a 90° heading convention change cannot be detected. */
+export const NEAR_SQUARE_RATIO = 0.1;
 
 const ONE_DEGREE = Math.PI / 180;
+const Z_AXIS: [number, number, number] = [0, 0, 1];
+
+export interface SceneTransform {
+  readonly theta: number;
+  readonly tx: number;
+  readonly ty: number;
+  readonly tz: number;
+}
+
+/** Angle in [−π, π). */
+export function wrapPi(radians: number): number {
+  return wrapYaw(radians + Math.PI) - Math.PI;
+}
 
 function validBox(points: readonly number[]): boolean {
   if (points.length < 9) return false;
   for (let i = 0; i < 9; i += 1) if (!Number.isFinite(points[i])) return false;
-  return true;
+  return points[6]! > 0 && points[7]! > 0 && points[8]! > 0;
 }
 
-/** Signed yaw change in (−π, π]. */
-function yawDelta(from: number, to: number): number {
-  return wrapYaw(to - from + Math.PI) - Math.PI;
+/** Heading of the box front (local x) axis projected on the world xy plane. */
+export function boxHeading(points: readonly number[]): number {
+  const m = eulerXYZToMatrix(points[3] ?? 0, points[4] ?? 0, points[5] ?? 0);
+  return Math.atan2(m[3], m[0]);
 }
 
-export function predictFromAnchor(
-  anchorRef: readonly number[],
-  targetRef: readonly number[],
-  anchorNow: readonly number[],
-  targetNow: readonly number[]
+/** Transform that maps the anchor box `from` onto `to`; null on invalid boxes. */
+export function anchorTransform(
+  from: readonly number[],
+  to: readonly number[]
+): SceneTransform | null {
+  if (!validBox(from) || !validBox(to)) return null;
+  const theta = wrapPi(boxHeading(to) - boxHeading(from));
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  return {
+    theta,
+    tx: to[0]! - (cos * from[0]! - sin * from[1]!),
+    ty: to[1]! - (sin * from[0]! + cos * from[1]!),
+    tz: to[2]! - from[2]!,
+  };
+}
+
+/**
+ * Box moved by `t`. L/W/H come from `box`; the tail `points[9…]` from `near ?? box`. With `near`,
+ * rz is expressed closest to `near[5]` so neighbouring keyframes never jump by 2π.
+ */
+export function applyTransform(
+  t: SceneTransform,
+  box: readonly number[],
+  near?: readonly number[]
 ): number[] | null {
-  if (![anchorRef, targetRef, anchorNow, targetNow].every(validBox)) return null;
-  if (targetRef[6]! <= 0 || targetRef[7]! <= 0 || targetRef[8]! <= 0) return null;
-  const delta = yawDelta(anchorRef[5]!, anchorNow[5]!);
-  const cos = Math.cos(delta);
-  const sin = Math.sin(delta);
-  const dx = targetRef[0]! - anchorRef[0]!;
-  const dy = targetRef[1]! - anchorRef[1]!;
-  const next = [...targetNow];
-  next[0] = anchorNow[0]! + cos * dx - sin * dy;
-  next[1] = anchorNow[1]! + sin * dx + cos * dy;
-  next[2] = targetRef[2]! + (anchorNow[2]! - anchorRef[2]!);
-  next[3] = targetRef[3]!;
-  next[4] = targetRef[4]!;
-  next[5] = wrapYaw(targetRef[5]! + delta);
-  next[6] = targetRef[6]!;
-  next[7] = targetRef[7]!;
-  next[8] = targetRef[8]!;
+  if (!validBox(box) || ![t.theta, t.tx, t.ty, t.tz].every(Number.isFinite)) return null;
+  const cos = Math.cos(t.theta);
+  const sin = Math.sin(t.theta);
+  const rotation = multiplyMat3(
+    axisAngleMatrix(Z_AXIS, t.theta),
+    eulerXYZToMatrix(box[3]!, box[4]!, box[5]!)
+  );
+  const [rx, ry, rz] = matrixToEulerXYZ(rotation);
+  const base = near && near.length >= 9 ? near : box;
+  const next = [...base];
+  next[0] = cos * box[0]! - sin * box[1]! + t.tx;
+  next[1] = sin * box[0]! + cos * box[1]! + t.ty;
+  next[2] = box[2]! + t.tz;
+  next[3] = rx;
+  next[4] = ry;
+  const current = near?.[5];
+  next[5] =
+    typeof current === 'number' && Number.isFinite(current)
+      ? current + wrapPi(rz - current)
+      : wrapYaw(rz);
+  next[6] = box[6]!;
+  next[7] = box[7]!;
+  next[8] = box[8]!;
   return next;
 }
 
-export type AnchorCheck = 'ok' | 'size-changed' | 'heading-flip';
-
-export function checkAnchorConsistency(
-  anchorRef: readonly number[],
-  anchorNow: readonly number[]
-): AnchorCheck {
+/** True when no anchor dimension changed by more than ANCHOR_SIZE_TOLERANCE. */
+export function checkAnchorSize(ref: readonly number[], now: readonly number[]): boolean {
   for (let i = 6; i < 9; i += 1) {
-    const ref = anchorRef[i]!;
-    if (!(ref > 0) || Math.abs(anchorNow[i]! - ref) / ref > ANCHOR_SIZE_TOLERANCE)
-      return 'size-changed';
+    const r = ref[i]!;
+    if (!(r > 0) || !Number.isFinite(now[i]) || Math.abs(now[i]! - r) / r > ANCHOR_SIZE_TOLERANCE)
+      return false;
   }
-  return Math.abs(yawDelta(anchorRef[5]!, anchorNow[5]!)) > ANCHOR_MAX_YAW_DELTA
-    ? 'heading-flip'
-    : 'ok';
+  return true;
 }
 
-export interface KeyShape {
-  readonly frame: number;
-  readonly outside?: boolean;
-}
-
-/** Keyframes of a track where it is inside, ascending; null when unreadable or not a track. */
-export function insideKeyframes(state: CvatObjectStateLike): number[] | null {
-  if (state.objectType !== 'track') return null;
-  let shapes: readonly KeyShape[] | undefined;
-  try {
-    shapes = state.__internal?.export?.().shapes;
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(shapes)) return null;
-  const frames = new Set<number>();
-  for (const shape of shapes) {
-    if (!Number.isSafeInteger(shape.frame) || shape.frame < 0) return null;
-    if (shape.outside !== true) frames.add(shape.frame);
-  }
-  return [...frames].sort((a, b) => a - b);
-}
-
-/** Nearest common keyframe other than `frame`; the earlier one on ties. */
-export function pickReferenceFrame(
-  frame: number,
-  anchorKeys: readonly number[],
-  targetKeys: readonly number[]
-): number | null {
-  const anchor = new Set(anchorKeys);
-  let best: number | null = null;
-  for (const k of targetKeys) {
-    if (k === frame || !anchor.has(k)) continue;
-    const distance = Math.abs(k - frame);
-    const bestDistance = best === null ? Infinity : Math.abs(best - frame);
-    if (distance < bestDistance || (distance === bestDistance && k < best!)) best = k;
-  }
-  return best;
+export function isNearSquare(box: readonly number[]): boolean {
+  const l = box[6]!;
+  const w = box[7]!;
+  return Math.abs(l - w) / Math.max(l, w) < NEAR_SQUARE_RATIO;
 }
 
 /** Position error at the target (m) if the anchor yaw is off by 1°. */

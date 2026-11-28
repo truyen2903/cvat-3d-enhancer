@@ -1,92 +1,104 @@
 import { describe, expect, it } from 'vitest';
-import type { CvatObjectStateLike } from '../../src/integration/cvat/runtime/pre-render-enhancer';
 import {
   anchorErrorAt1Deg,
-  checkAnchorConsistency,
-  insideKeyframes,
-  pickReferenceFrame,
-  predictFromAnchor,
+  anchorTransform,
+  applyTransform,
+  boxHeading,
+  checkAnchorSize,
+  isNearSquare,
+  wrapPi,
 } from '../../src/integration/cvat/runtime/static-anchor';
+import {
+  axisAngleMatrix,
+  eulerXYZToMatrix,
+  multiplyMat3,
+} from '../../src/integration/cvat/runtime/ortho-cuboid-editor';
 
-const B_K = [10, 0, 0, 0, 0, 0, 4, 2, 1.5];
-const A_K = [20, 0, 1, 0.01, 0.02, 0.3, 3, 1, 1];
-const A_NOW = [0, 0, 0, 0, 0, 0, 9, 9, 9, 7, 8]; // tail 7, 8 must survive
+const DEG = Math.PI / 180;
+const B_FLAT = [10, 0, 0, 0, 0, 0, 4, 2, 1.5];
+const B_TILT = [10, 3, 1, 0.05, 0.03, 0.7, 4, 2, 1.5];
 
-describe('predictFromAnchor', () => {
-  it('returns the reference box when the anchor did not move', () => {
-    const out = predictFromAnchor(B_K, A_K, B_K, A_NOW)!;
-    expect(out.slice(0, 9).map((v) => +v.toFixed(9))).toEqual(A_K);
-    expect(out.slice(9)).toEqual([7, 8]);
+describe('scene transforms', () => {
+  it('identity for an unmoved anchor', () => {
+    const t = anchorTransform(B_FLAT, B_FLAT)!;
+    for (const v of [t.theta, t.tx, t.ty, t.tz]) expect(v).toBeCloseTo(0);
   });
 
-  it('rotates the offset with the anchor yaw and shifts z with the anchor', () => {
-    const bNow = [0, 0, 0.5, 0, 0, Math.PI / 2, 4, 2, 1.5];
-    const out = predictFromAnchor(B_K, A_K, bNow, A_NOW)!;
-    expect(out[0]).toBeCloseTo(0);
-    expect(out[1]).toBeCloseTo(10);
-    expect(out[2]).toBeCloseTo(1.5);
-    expect(out[3]).toBe(0.01);
-    expect(out[4]).toBe(0.02);
-    expect(out[5]).toBeCloseTo(0.3 + Math.PI / 2);
-    expect(out.slice(6, 9)).toEqual([3, 1, 1]);
+  it('round-trips the anchor itself, flat and tilted', () => {
+    for (const from of [B_FLAT, B_TILT]) {
+      const R = multiplyMat3(
+        axisAngleMatrix([0, 0, 1], 1.1),
+        eulerXYZToMatrix(from[3]!, from[4]!, from[5]!)
+      );
+      const moved = applyTransform({ theta: 1.1, tx: 1, ty: 2, tz: 0.4 }, from)!;
+      const t = anchorTransform(from, moved)!;
+      expect(t.theta).toBeCloseTo(1.1);
+      const back = applyTransform(t, from)!;
+      back.slice(0, 9).forEach((v, i) => expect(v).toBeCloseTo(moved[i]!));
+      const M = eulerXYZToMatrix(moved[3]!, moved[4]!, moved[5]!);
+      M.forEach((v, i) => expect(v).toBeCloseTo(R[i]!, 9));
+    }
   });
 
-  it('takes the short way across the 0/2π seam', () => {
-    const ref = [0, 0, 0, 0, 0, 6.2, 4, 2, 1.5];
-    const now = [0, 0, 0, 0, 0, 0.1, 4, 2, 1.5];
-    const out = predictFromAnchor(ref, [10, 0, 0, 0, 0, 0, 3, 1, 1], now, A_NOW)!;
-    const d = 0.1 - 6.2 + 2 * Math.PI;
-    expect(out[0]).toBeCloseTo(10 * Math.cos(d));
-    expect(out[1]).toBeCloseTo(10 * Math.sin(d));
-    expect(out[5]).toBeCloseTo(d);
+  it('flat 90° rotates offset, heading and shifts z', () => {
+    const t = anchorTransform(B_FLAT, [0, 0, 0.5, 0, 0, Math.PI / 2, 4, 2, 1.5])!;
+    const out = applyTransform(t, [20, 0, 1, 0, 0, 0.3, 3, 1, 1])!;
+    [0, 10, 1.5, 0, 0, 0.3 + Math.PI / 2, 3, 1, 1].forEach((v, i) => expect(out[i]).toBeCloseTo(v));
   });
 
-  it('rejects short, non-finite or zero-size input', () => {
-    expect(predictFromAnchor(B_K.slice(0, 8), A_K, B_K, A_NOW)).toBeNull();
-    expect(predictFromAnchor(B_K, [...A_K.slice(0, 6), 0, 1, 1], B_K, A_NOW)).toBeNull();
-    expect(predictFromAnchor(B_K, A_K, [NaN, ...B_K.slice(1)], A_NOW)).toBeNull();
-    expect(predictFromAnchor(B_K, A_K, B_K, A_NOW.slice(0, 8))).toBeNull();
-  });
-});
-
-describe('checkAnchorConsistency', () => {
-  it('flags a resized or flipped anchor at the exact thresholds', () => {
-    const size = (k: number) => [10, 0, 0, 0, 0, 0, 4 * k, 2, 1.5];
-    expect(checkAnchorConsistency(B_K, size(1.09))).toBe('ok');
-    expect(checkAnchorConsistency(B_K, size(1.11))).toBe('size-changed');
-    const yaw = (deg: number) => [10, 0, 0, 0, 0, (deg * Math.PI) / 180, 4, 2, 1.5];
-    expect(checkAnchorConsistency(B_K, yaw(134))).toBe('ok');
-    expect(checkAnchorConsistency(B_K, yaw(136))).toBe('heading-flip');
-    expect(checkAnchorConsistency(B_K, yaw(-136))).toBe('heading-flip');
-  });
-});
-
-describe('reference frame', () => {
-  it('picks the nearest common keyframe, earlier on ties, never the current frame', () => {
-    expect(pickReferenceFrame(5, [1, 5, 9], [1, 5, 9])).toBe(1);
-    expect(pickReferenceFrame(5, [2, 7], [2, 7, 8])).toBe(7);
-    expect(pickReferenceFrame(5, [5], [5])).toBeNull();
-    expect(pickReferenceFrame(5, [1], [2])).toBeNull();
+  it('tilt follows the scene rotation (R′ = Rz(θ)·R)', () => {
+    const box = [5, 5, 0, 3 * DEG, 2 * DEG, 0.3, 3, 1, 1];
+    const t = { theta: Math.PI / 2, tx: 0, ty: 0, tz: 0 };
+    const out = applyTransform(t, box)!;
+    const expected = multiplyMat3(
+      axisAngleMatrix([0, 0, 1], Math.PI / 2),
+      eulerXYZToMatrix(box[3]!, box[4]!, box[5]!)
+    );
+    const got = eulerXYZToMatrix(out[3]!, out[4]!, out[5]!);
+    got.forEach((v, i) => expect(Math.abs(v - expected[i]!)).toBeLessThan(1e-9));
+    expect(out[0]).toBeCloseTo(-5);
+    expect(out[1]).toBeCloseTo(5);
   });
 
-  it('reads only inside keyframes from the serialized track', () => {
-    const state = {
-      objectType: 'track',
-      __internal: {
-        export: () => ({ shapes: [{ frame: 9 }, { frame: 2, outside: true }, { frame: 4 }] }),
-      },
-    } as unknown as CvatObjectStateLike;
-    expect(insideKeyframes(state)).toEqual([4, 9]);
-    expect(insideKeyframes({ objectType: 'shape' })).toBeNull();
-    const broken = {
-      objectType: 'track',
-      __internal: { export: () => ({ shapes: [{ frame: -1 }] }) },
-    } as unknown as CvatObjectStateLike;
-    expect(insideKeyframes(broken)).toBeNull();
+  it('takes the short way across the seam', () => {
+    const t = anchorTransform([0, 0, 0, 0, 0, 6.2, 4, 2, 1], [0, 0, 0, 0, 0, 0.1, 4, 2, 1])!;
+    expect(t.theta).toBeCloseTo(0.1 - 6.2 + 2 * Math.PI);
+  });
+
+  it('keeps rz continuous with the near box', () => {
+    const t = { theta: -0.1, tx: 0, ty: 0, tz: 0 };
+    const out = applyTransform(t, [0, 0, 0, 0, 0, 0, 1, 1, 1], [0, 0, 0, 0, 0, -0.1, 9, 9, 9, 7])!;
+    expect(out[5]).toBeCloseTo(-0.1);
+    expect(out.slice(6)).toEqual([1, 1, 1, 7]);
+    const far = applyTransform(t, [0, 0, 0, 0, 0, 0, 1, 1, 1])!;
+    expect(far[5]).toBeCloseTo(2 * Math.PI - 0.1);
+  });
+
+  it('rejects invalid boxes', () => {
+    expect(anchorTransform(B_FLAT.slice(0, 8), B_FLAT)).toBeNull();
+    expect(anchorTransform(B_FLAT, [NaN, ...B_FLAT.slice(1)])).toBeNull();
+    expect(
+      applyTransform({ theta: 0, tx: 0, ty: 0, tz: 0 }, [0, 0, 0, 0, 0, 0, 1, 0, 1])
+    ).toBeNull();
   });
 });
 
-describe('anchorErrorAt1Deg', () => {
+describe('anchor checks', () => {
+  it('size tolerance and near-square boxes', () => {
+    const size = (k: number) => [0, 0, 0, 0, 0, 0, 4 * k, 2, 1.5];
+    expect(checkAnchorSize(size(1), size(1.09))).toBe(true);
+    expect(checkAnchorSize(size(1), size(1.11))).toBe(false);
+    expect(isNearSquare([0, 0, 0, 0, 0, 0, 2, 1.9, 1])).toBe(true);
+    expect(isNearSquare([0, 0, 0, 0, 0, 0, 4, 2, 1])).toBe(false);
+  });
+
+  it('heading uses the projected front axis and wrapPi stays in [−π, π)', () => {
+    expect(boxHeading([0, 0, 0, 0, 0, 1.2, 1, 1, 1])).toBeCloseTo(1.2);
+    expect(wrapPi(Math.PI)).toBeCloseTo(-Math.PI);
+    expect(wrapPi(-Math.PI)).toBeCloseTo(-Math.PI);
+    expect(wrapPi(3 * Math.PI + 0.1)).toBeCloseTo(-Math.PI + 0.1);
+  });
+
   it('estimates the lever-arm error for a 1° yaw error', () => {
     expect(
       anchorErrorAt1Deg([0, 0, 0, 0, 0, 0, 1, 1, 1], [30, 0, 0, 0, 0, 0, 1, 1, 1])
