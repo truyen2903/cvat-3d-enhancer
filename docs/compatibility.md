@@ -223,13 +223,17 @@ Robustness rules: gestures start only when `annotation.canvas.activeControl` is 
   pinning frame f-1 when interpolated. Each frame is one `saveStates` transaction, i.e. one native
   undo step per frame (cvat-core transactions are single-frame). Frames are read with
   `annotations.get(frame, true, [])`; at most 2000 frames per action.
-- `place-by-anchor` (ego-frame static anchor) reads inside keyframes of the anchor and each target
-  track from `__internal.export().shapes`, picks the nearest common frame K ≠ f (earlier on ties),
-  reads both boxes at K with `annotations.get(K, true, [])` and writes only the current frame
-  through the same `saveStates` path as the other single-frame actions (f-1 / f+1 pinned, one
-  native undo step). Yaw-only: `xy = xyB_f + Rot(Δψ)(xyA_K − xyB_K)`, `z` shifts with the anchor.
-  Refused when the anchor is not a keyframe at f, changed size > 10 % or yaw > 135° since K.
-  Plain shapes are not supported (no stable clientID across frames).
+- Static lists (`static-create` / `static-upsert` / `static-remove` / `static-align`) are stored per
+  job in the page's `localStorage` under `meow.staticList.v1.<jobId>` (index
+  `meow.staticList.v1.index`, 300 entries per job, 20 jobs), validated on every read. The job id is
+  the job instance `id`, else the `/jobs/:id` URL segment. Entries hold boxes in the list's
+  coordinate system; adding at frame g maps through an anchor already in the list, aligning at f
+  applies `c' = Rz(θ)c + t`, `R' = Rz(θ)·R` (θ from the anchor's projected front axis) and writes
+  only the current frame through the same `saveStates` path (f-1 / f+1 pinned, one native undo
+  step). The anchor's boxes on f-1 / f+1 (`annotations.get(f±1, true, [])`) guard against a
+  flipped anchor. List edits never touch CVAT annotations and are allowed in Review; aligning is
+  not. Alt+M is captured only while a list exists; a clash with CVAT shortcuts has not been
+  verified against a live build.
 
 ### Single undo step per Meow action
 

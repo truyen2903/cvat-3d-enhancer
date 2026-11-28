@@ -106,10 +106,21 @@ Menu khi có **cụm** (chọn bằng khung):
 - **Ghim đáy · → cuối track**: ghim như trên tại frame hiện tại và tại **mọi keyframe sau đó** của gốc hoặc của box (đáy gốc đọc đúng tại từng frame), nên các frame nội suy ở giữa cũng nằm trên đáy gốc. Frame f−1 được giữ nguyên để các frame trước không đổi. Frame nào gốc outside thì giữ nguyên.
 - **Kích thước · frame này**: box cùng label nhận L/W/H của gốc nhưng giữ đáy cũ (chỉnh z); box khác label bị bỏ qua và được đếm trong toast.
 - **Kích thước · mọi frame**: như trên nhưng áp cho **mọi keyframe** của track (kích thước lấy từ gốc ở frame hiện tại, mỗi keyframe giữ đáy của chính nó). Không tạo keyframe mới.
-- **Đặt theo mốc tĩnh**: dùng cho dữ liệu LiDAR tính theo xe (ego), khi hai vật **đứng yên** giữ nguyên vị trí tương đối với nhau. Click vật mốc B (đã label chuẩn, là **keyframe** ở frame này), Shift+click một hoặc nhiều vật A đang khó thấy. Với mỗi A, Meow tìm frame K gần nhất mà A và B cùng là keyframe không outside, rồi đặt A sao cho vị trí, góc yaw và độ cao tương đối với B giống hệt ở frame K (A giữ L/W/H, rx, ry của frame K). Chỉ ghi frame hiện tại, frame f−1/f+1 được giữ nguyên, **một lần Ctrl+Z** hoàn tác. Từ chối khi kích thước B lệch quá 10% hoặc yaw B đổi quá 135° so với frame K (có thể B bị lật hướng). Chỉ hỗ trợ **track**. Sai số tăng theo khoảng cách A–B: toast báo mức lệch nếu yaw của B sai 1° (A cách 30 m thì khoảng 0,5 m), nên chọn mốc gần.
 - Hai thao tác nhiều frame ghi mỗi frame là **một bước Ctrl+Z**; toast cho biết cần bấm bao nhiêu lần. Giới hạn 2.000 frame mỗi thao tác.
 - **Thêm xung quanh**: thêm các object (kể cả object đang bị filter ẩn) có tâm nằm quanh vùng chọn trên màn hình, đọc từ dữ liệu annotation đã có trong trình duyệt, không gọi server. Nếu không đọc được dữ liệu chưa lọc, Meow chỉ lấy các object đang hiển thị và nói rõ trong toast.
 - **Đặt làm gốc**: chuột phải đúng box đã chọn rồi chọn mục này để làm object active.
+
+### Danh sách đứng yên (job pre-label, dữ liệu LiDAR theo xe)
+
+Dùng khi các vật **đứng yên** giữ nguyên vị trí với nhau nhưng mỗi frame cả cảnh trượt/xoay theo xe. Bạn tự chọn frame rõ nhất cho từng vật; Meow lưu danh sách **theo từng job** (còn sau khi tải lại trang) trong hệ tọa độ chung, rồi ở frame bất kỳ chỉ cần chỉnh đúng **một** vật (mốc) là căn được cả danh sách.
+
+1. **Tạo** — ở frame mọi vật đều rõ: label chuẩn, click một vật, Shift+kéo khung chọn cả cụm, chuột phải → **Đứng yên → Tạo danh sách (frame này)**.
+2. **Thêm / cập nhật** — ở frame khác có vật mới rõ: click một vật đã có trong danh sách và chỉnh đúng nó ở frame này (mốc), Shift+click / Shift+kéo các vật cần thêm → **Thêm / cập nhật**. Vật đã có thì được thay box và frame rõ.
+3. **Căn** — ở frame cần sửa: chỉnh đúng mốc, bấm **Alt+M** (hoặc **Căn theo mốc này**, hoặc nút **Căn** trên bảng). Mọi vật khác trong danh sách có ở frame này được đặt lại; **một lần Ctrl+Z** hoàn tác, frame f−1/f+1 giữ nguyên.
+
+Bảng **⚓ Đứng yên** ở góc view 3D: mỗi dòng `● #id label · rõ: frame g · gốc / qua #M` (● có ở frame này, ○ vắng/outside, ⚠n = thêm qua n lần nối mốc, sai số cộng dồn). **⊙** chọn làm mốc, **✕** bỏ khỏi danh sách, **Chọn** đưa các vật đang hiện vào vùng chọn, **Xoá hết** hỏi xác nhận ngay trên bảng, **–** thu gọn.
+
+Phép xoay dùng ma trận (đúng cả với box nghiêng). Meow từ chối khi kích thước mốc lệch > 10% so với lúc lưu, hoặc khi mốc lệch > 90° so với chính nó ở frame kề (gần chắc bị lật hướng). Mốc gần vuông được cảnh báo vì không phát hiện được lệch 90°. Sai số tăng theo khoảng cách tới mốc (toast báo mức lệch nếu yaw mốc sai 1°; 30 m ≈ 0,5 m) và độ chúi xe giữa các frame không được bù, nên chọn mốc gần. Chỉ hỗ trợ **track**. Shift+click giữ một đích; muốn chọn nhiều vật hãy Shift+kéo khung.
 
 Với track, ghi tại frame f biến f thành keyframe. Để các frame lân cận không bị lệch, Meow đặt **keyframe giữ nguyên giá trị** tại f−1 và f+1 nếu hai frame đó đang được nội suy (nằm trong track, không outside); các keyframe ghim này được ghi khi tạm đóng băng lịch sử nên không tạo bước undo, và vẫn ở lại sau khi undo (đúng giá trị nội suy cũ nên hình học track không đổi).
 

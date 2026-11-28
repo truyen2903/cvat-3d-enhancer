@@ -5,6 +5,7 @@
 **Goal:** Thay mục `place-by-anchor` bằng "danh sách đứng yên". Danh sách lưu theo job; người label tự thêm, thay, bỏ vật ở frame mình chọn. Ở frame bất kỳ, căn mọi vật trong danh sách theo một mốc. Phép xoay dùng ma trận nên đúng cả với box nghiêng.
 
 **Architecture:** Có 4 lớp, mỗi lớp một file.
+
 - `static-anchor.ts`: toán thuần. Biến đổi cảnh yaw-only cộng dịch z; xoay bằng ma trận Euler XYZ.
 - `static-list-store.ts`: lưu và đọc danh sách trong `localStorage`, có kiểm tra hợp lệ.
 - Planner thuần trong `static-list.ts`, kèm các nhánh mới trong `MultiObjectRunner` để dùng lại `commit`, `report`, `isCurrent` và `resolveStates`.
@@ -47,10 +48,12 @@ Menu dùng lại `CanvasSelectionController`, thêm nhóm "Đứng yên".
 ### Task 1: Toán biến đổi cảnh (sửa phần hướng)
 
 **Files:**
+
 - Modify: `src/integration/cvat/runtime/static-anchor.ts`. Bỏ `predictFromAnchor`, `pickReferenceFrame`, `insideKeyframes`, `checkAnchorConsistency`, `ANCHOR_MAX_YAW_DELTA`; giữ `anchorErrorAt1Deg` và `ANCHOR_SIZE_TOLERANCE`.
 - Test: viết lại `tests/unit/static-anchor.test.ts`.
 
 **Interfaces — Produces:**
+
 - `export interface SceneTransform { readonly theta: number; readonly tx: number; readonly ty: number; readonly tz: number }`
 - `export function wrapPi(radians: number): number`: trả về giá trị trong `[−π, π)`.
 - `export function boxHeading(points: readonly number[]): number`: `atan2(m[3], m[0])` của `eulerXYZToMatrix(rx, ry, rz)`.
@@ -77,10 +80,12 @@ Menu dùng lại `CanvasSelectionController`, thêm nhóm "Đứng yên".
 ### Task 2: Lưu trữ danh sách
 
 **Files:**
+
 - Create: `src/integration/cvat/runtime/static-list-store.ts`
 - Test: `tests/unit/static-list-store.test.ts`
 
 **Interfaces — Produces:**
+
 - `export interface StaticListEntry { readonly clientID: number; readonly label: string; readonly clearFrame: number; readonly box: readonly number[]; readonly via: number | null; readonly hops: number; readonly savedAt: number }`
 - `export const STATIC_LIST_MAX_ENTRIES = 300; export const STATIC_LIST_MAX_JOBS = 20;`
 - `export class StaticListStore`:
@@ -104,11 +109,13 @@ Menu dùng lại `CanvasSelectionController`, thêm nhóm "Đứng yên".
 ### Task 3: Planner và runner (tạo, thêm/cập nhật, bỏ, căn)
 
 **Files:**
+
 - Create: `src/integration/cvat/runtime/static-list.ts` (planner thuần)
 - Modify: `src/integration/cvat/runtime/multi-object-actions.ts` (id, def, availability, `dispatch`, host)
 - Test: `tests/unit/static-list.test.ts` (planner), `tests/unit/multi-object-actions.test.ts` (runner, dùng `createWorld` / `FakeObject` / `shapeish` / `makeRunner`)
 
 **Interfaces:**
+
 - Consumes: Task 1 (`anchorTransform`, `applyTransform`, `checkAnchorSize`, `isNearSquare`, `anchorErrorAt1Deg`, `wrapPi`), Task 2 (`StaticListEntry`).
 - Produces (`static-list.ts`):
   - `planCreate(states: readonly CvatObjectStateLike[], frame: number, now: number): { entries: StaticListEntry[]; skippedNotTrack: number }`
@@ -154,10 +161,12 @@ Menu dùng lại `CanvasSelectionController`, thêm nhóm "Đứng yên".
 ### Task 4: Nhóm menu "Đứng yên"
 
 **Files:**
+
 - Modify: `src/integration/cvat/runtime/canvas-selection.ts` (`CanvasSelectionHost.staticListInfo`, `availability()`, `labelFor`, nhóm menu)
 - Test: `tests/unit/canvas-selection.test.ts`
 
 **Interfaces — Produces:** `staticListInfo: () => { size: number; ids: ReadonlySet<number> }` trên `CanvasSelectionHost`. Nhãn ngắn trong menu:
+
 - `Tạo danh sách (frame này)`
 - `Thêm / cập nhật`
 - `Bỏ khỏi danh sách`
@@ -177,11 +186,13 @@ Menu dùng lại `CanvasSelectionController`, thêm nhóm "Đứng yên".
 ### Task 5: Bảng "⚓ Đứng yên", phím Alt+M và nối vào page-bridge
 
 **Files:**
+
 - Create: `src/integration/cvat/runtime/static-list-panel.ts`
 - Modify: `src/entrypoints/page-bridge.ts` (khởi tạo store và panel, truyền `staticList` vào `MultiObjectRunner`, truyền `staticListInfo` vào selection host, gọi `panel.contextChanged` ở dòng ~1524, Alt+M trong `onToggleHotkey` hoặc trong một handler riêng, gọi `dispose` ở dòng ~892)
 - Test: `tests/unit/static-list-panel.test.ts`
 
 **Interfaces — Produces:**
+
 - `export interface StaticListPanelHost { getJobId(): string | null; getFrame(): number | null; getActiveClientID(): number | null; listPresent(): Promise<ReadonlySet<number> | null>; activate(id: number): void; runAlign(): Promise<void>; selectAll(ids: readonly number[]): void; toast(m: string, k: MeowToastKind): void }`
 - `export class StaticListPanel`:
   - `constructor(doc: Document, store: StaticListStore, host: StaticListPanelHost)`
