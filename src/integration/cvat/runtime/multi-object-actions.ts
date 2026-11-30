@@ -481,6 +481,9 @@ export class MultiObjectRunner {
 
   public constructor(private readonly host: MultiActionHost) {}
 
+  /** Incremented after every Meow write to CVAT annotations (follow mode ignores those changes). */
+  public writeSerial = 0;
+
   public get isBusy(): boolean {
     return this.busy;
   }
@@ -536,6 +539,7 @@ export class MultiObjectRunner {
       strict,
     });
     if (summary.written > 0 || summary.pinnedNeighbors > 0) {
+      this.writeSerial += 1;
       const refreshed = await refreshCvatAnnotations(
         this.host.getStore(),
         { frame: scope.frame, job: scope.job },
@@ -959,6 +963,7 @@ export class MultiObjectRunner {
     }
 
     if (total.written > 0 || total.pinnedNeighbors > 0) {
+      this.writeSerial += 1;
       if (this.isCurrent()) {
         await refreshCvatAnnotations(
           this.host.getStore(),
@@ -1281,6 +1286,7 @@ export class MultiObjectRunner {
         cur = next;
       }
       if (written > 0) {
+        this.writeSerial += 1;
         if (this.isCurrent()) {
           const ctx = readCvatContext(this.host.getStore());
           await refreshCvatAnnotations(

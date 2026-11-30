@@ -65,6 +65,9 @@ import {
 import { CanvasSelectionController } from '../integration/cvat/runtime/canvas-selection';
 import type { ProjectionCamera } from '../integration/cvat/runtime/canvas-picking';
 import { MultiObjectRunner } from '../integration/cvat/runtime/multi-object-actions';
+import { StaticGroupStore } from '../integration/cvat/runtime/static-group-store';
+import { StaticGroupPanel } from '../integration/cvat/runtime/static-group-panel';
+import { FollowWatcher } from '../integration/cvat/runtime/static-follow';
 import {
   readCvatContext,
   readUnfilteredFrameStates,
@@ -250,6 +253,10 @@ export class PageBridgeRuntimeHost {
   );
   private trackGhosts: TrackGhostOverlay | null = null;
   private selection: CanvasSelectionController | null = null;
+  private staticGroup: StaticGroupPanel | null = null;
+  private groupRunner: MultiObjectRunner | null = null;
+  private readonly followWatcher = new FollowWatcher();
+  private lastGroupWriteSerial = 0;
   private baseGuide: CuboidBaseGuide | null = null;
   private cachedInstance: CvatCanvas3dLike | null = null;
   private domSyncRafId: number | null = null;
@@ -388,7 +395,82 @@ export class PageBridgeRuntimeHost {
           : null;
       }
     ));
-    const multiRunner = new MultiObjectRunner({
+    const activateObject = (clientID: number): void => {
+      this.reduxStore?.dispatch({
+        type: 'ACTIVATE_OBJECT',
+        payload: {
+          activatedStateID: clientID,
+          activatedElementID: null,
+          activatedAttributeID: null,
+        },
+      });
+    };
+    let groupStorage: Storage | null = null;
+    try {
+      groupStorage = this.win.localStorage;
+    } catch {
+      groupStorage = null;
+    }
+    StaticGroupStore.purgeLegacy(groupStorage);
+    const staticGroup: StaticGroupPanel = (this.staticGroup = new StaticGroupPanel(
+      this.doc,
+      new StaticGroupStore(groupStorage),
+      {
+        getJobId: () => this.currentJobId(),
+        getActiveClientID: () => this.getActiveNumericClientId(),
+        listFrame: () => readUnfilteredFrameStates(this.reduxStore),
+        activate: (clientID) => {
+          // Picking an anchor in the panel must not drop a Shift-selection made for "Thêm".
+          this.selection?.expectActive(clientID);
+          activateObject(clientID);
+        },
+        align: async (scope) => {
+          const anchor = this.getActiveNumericClientId();
+          if (anchor === null) return;
+          if (scope === 'all') await multiRunner.runGroupAllFrames(anchor);
+          else await multiRunner.run('group-align', [], anchor);
+        },
+        countAllFrames: async (): Promise<number | null> => {
+          const anchor = this.getActiveNumericClientId();
+          return anchor === null ? null : multiRunner.countAnchorFrames(anchor);
+        },
+        selectAll: (ids) => {
+          const count = this.selection?.select(ids) ?? 0;
+          showMeowToast(
+            this.doc,
+            count
+              ? `Đã chọn ${count} xe của nhóm đang hiện ở frame này`
+              : 'Không có xe nào của nhóm đang hiện ở frame này (hoặc Chọn nhiều box đang tắt)',
+            count ? 'info' : 'error'
+          );
+        },
+        toast: (message, kind) => {
+          showMeowToast(this.doc, message, kind);
+        },
+      }
+    ));
+    // Alt+M: align the static group on the active car, this frame only.
+    const onGroupHotkey = (event: KeyboardEvent): void => {
+      if (
+        event.code !== 'KeyM' ||
+        !event.altKey ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.repeat
+      )
+        return;
+      const target = event.target as Element | null;
+      if (target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]'))
+        return;
+      if (!staticGroup.get().length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void multiRunner.run('group-align', [], this.getActiveNumericClientId());
+    };
+    this.win.addEventListener('keydown', onGroupHotkey, true);
+    const multiRunner: MultiObjectRunner = (this.groupRunner = new MultiObjectRunner({
+      group: { get: () => staticGroup.get(), set: (next) => staticGroup.set(next) },
       getStore: () => this.reduxStore,
       afterWrite: () => {
         this.invalidateSceneObjectCaches();
@@ -397,7 +479,7 @@ export class PageBridgeRuntimeHost {
       toast: (message, kind) => {
         showMeowToast(this.doc, message, kind);
       },
-    });
+    }));
     this.selection = new CanvasSelectionController(this.doc, this.win, {
       isEnabled: () => this.preRenderEnhancer.getOptionsReadonly().enableCanvasMultiSelect ?? true,
       isIdle: () => {
@@ -423,19 +505,11 @@ export class PageBridgeRuntimeHost {
         return boxes;
       },
       filterHistorySize: () => multiRunner.filterHistory.size,
+      groupInfo: () => staticGroup.info(),
       runAction: async (id, ids) => {
         await multiRunner.run(id, ids, this.getActiveNumericClientId());
       },
-      activate: (clientID) => {
-        this.reduxStore?.dispatch({
-          type: 'ACTIVATE_OBJECT',
-          payload: {
-            activatedStateID: clientID,
-            activatedElementID: null,
-            activatedAttributeID: null,
-          },
-        });
-      },
+      activate: activateObject,
       toast: (message, kind) => {
         showMeowToast(this.doc, message, kind);
       },
@@ -503,6 +577,15 @@ export class PageBridgeRuntimeHost {
         getViewCamera: (view) => this.getOrthoViewCamera(view),
         previewPoints: (clientID, points) => this.previewCuboidPoints(clientID, points),
         commitPoints: (clientID, points) => {
+          const group = this.staticGroup;
+          const runner = this.groupRunner;
+          if (group?.followEnabled() && runner && group.info().ids.has(clientID)) {
+            // Cách C: WASD/QE on a grouped car moves the whole group in one undo step.
+            void runner.runGroupMove(clientID, points).then((result) => {
+              if (result === 'failed') void this.commitCuboidPoints(clientID, points);
+            });
+            return;
+          }
           void this.commitCuboidPoints(clientID, points);
         },
       },
@@ -891,6 +974,11 @@ export class PageBridgeRuntimeHost {
       this.trackGhosts = null;
       this.selection?.dispose();
       this.selection = null;
+      this.win.removeEventListener('keydown', onGroupHotkey, true);
+      staticGroup.dispose();
+      this.staticGroup = null;
+      this.groupRunner = null;
+      this.followWatcher.reset();
       baseGuide.clear();
       this.win.removeEventListener('keydown', onToggleHotkey, true);
       qcMargin.dispose();
@@ -1181,6 +1269,54 @@ export class PageBridgeRuntimeHost {
       await sidebar?.refresh?.();
     }
     return result;
+  }
+
+  /** CVAT job id: the job instance's `id`, else the `/jobs/:id` URL segment. */
+  private currentJobId(): string | null {
+    const job = readCvatContext(this.reduxStore).job as { id?: unknown } | null;
+    if (typeof job?.id === 'number' && Number.isSafeInteger(job.id)) return String(job.id);
+    const match = /\/jobs\/(\d+)/.exec(this.win.location.pathname);
+    return match?.[1] ?? null;
+  }
+
+  /**
+   * Follow mode (cách A): after CVAT saved a user edit of exactly one grouped car, align the rest
+   * of the group on it. Nothing is scanned while follow mode is off.
+   */
+  private observeGroupFollow(frame: unknown, states: unknown, history: unknown): void {
+    const group = this.staticGroup;
+    const runner = this.groupRunner;
+    if (!group || !runner || !group.followEnabled()) {
+      this.followWatcher.reset();
+      return;
+    }
+    const h = (history ?? {}) as { undo?: unknown; redo?: unknown };
+    const event = this.followWatcher.observe({
+      frame: typeof frame === 'number' ? frame : null,
+      jobId: this.currentJobId(),
+      states: Array.isArray(states) ? (states as CvatObjectStateLike[]) : [],
+      undo: Array.isArray(h.undo) ? h.undo.length : 0,
+      redo: Array.isArray(h.redo) ? h.redo.length : 0,
+      members: group.info().ids,
+      enabled: true,
+      // Redux updates are batched per animation frame, so Meow's own write may land after `busy`
+      // already cleared; any change that comes with a new write serial is Meow's.
+      busy: runner.isBusy || runner.writeSerial !== this.lastGroupWriteSerial,
+    });
+    this.lastGroupWriteSerial = runner.writeSerial;
+    if (event?.kind === 'resized') {
+      showMeowToast(this.doc, `Đã đổi kích thước #${event.id}; không kéo theo nhóm`, 'info');
+    } else if (event?.kind === 'follow') {
+      const anchor = event.anchor;
+      void runner.run('group-align', [], anchor).then((ok) => {
+        if (ok)
+          showMeowToast(
+            this.doc,
+            `Đã kéo theo nhóm theo #${anchor}. Ctrl+Z 2 lần để hoàn tác cả thao tác của bạn.`,
+            'info'
+          );
+      });
+    }
   }
 
   private getActiveNumericClientId(): number | null {
@@ -1493,7 +1629,7 @@ export class PageBridgeRuntimeHost {
         const state = this.reduxStore.getState();
         const annotation = state.annotation as Record<string, unknown> | undefined;
         const annotations = annotation?.annotations as
-          { activatedStateID?: unknown; states?: unknown } | undefined;
+          { activatedStateID?: unknown; states?: unknown; history?: unknown } | undefined;
         const player = annotation?.player as { frame?: { number?: unknown } } | undefined;
         const canvas = annotation?.canvas as { instance?: CvatCanvas3dLike } | undefined;
 
@@ -1522,6 +1658,8 @@ export class PageBridgeRuntimeHost {
 
         this.trackGhosts?.contextChanged(nextFrame, nextActivatedId);
         this.selection?.contextChanged(nextFrame, nextActivatedId);
+        this.staticGroup?.contextChanged(nextFrame, nextActivatedId);
+        this.observeGroupFollow(nextFrame, nextStatesRef, annotations?.history);
         this.hasReduxSnapshot = true;
         this.lastReduxFrame = nextFrame;
         this.lastReduxActivatedId = nextActivatedId;

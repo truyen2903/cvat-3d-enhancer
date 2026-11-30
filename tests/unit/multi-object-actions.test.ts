@@ -1079,6 +1079,19 @@ describe('static group actions', () => {
     expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
   });
 
+  it('counts its own writes so follow mode can ignore them', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    expect(w.runner.writeSerial).toBe(0);
+    w.frame.value = 8;
+    await w.runner.run('group-align', [], 4);
+    expect(w.runner.writeSerial).toBe(1);
+    const moved = [...w.b.snapshot(8).points.slice(0, 9)];
+    moved[0] = moved[0]! + 1;
+    await w.runner.runGroupMove(4, moved);
+    expect(w.runner.writeSerial).toBe(2);
+  });
+
   it('offers group actions only when they apply', () => {
     const ids = (a: Parameters<typeof availableActions>[0]) =>
       availableActions(a)
