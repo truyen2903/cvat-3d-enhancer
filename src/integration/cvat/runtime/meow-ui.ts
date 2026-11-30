@@ -289,6 +289,79 @@ export function ensureMeowStyle(doc: Document): void {
   border-radius: 20px;
   box-shadow: 0 2px 8px #0002;
 }
+.meow-static-group {
+  position: fixed;
+  z-index: 2147482400;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: min(420px, calc(100vw - 24px));
+  max-height: min(380px, calc(100vh - 80px));
+  padding: 6px 8px;
+  background: var(--meow-bg);
+  color: var(--meow-text);
+  border: 1px solid var(--meow-border);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px #0002;
+}
+.meow-static-group.is-following {
+  border-color: var(--meow-blue);
+  box-shadow: 0 0 0 1px var(--meow-blue), 0 2px 8px #0002;
+}
+.meow-static-group-header,
+.meow-static-group-actions,
+.meow-static-group-footer,
+.meow-static-group-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.meow-static-group button[aria-pressed="true"] {
+  background: var(--meow-hover);
+  font-weight: 600;
+}
+.meow-static-group-confirm {
+  padding: 4px;
+  border-radius: 4px;
+  background: var(--meow-hover);
+}
+.meow-static-group-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+.meow-static-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.meow-static-group-row[aria-current="true"] {
+  background: var(--meow-hover);
+  font-weight: 600;
+}
+.meow-static-group-row[data-present="false"] {
+  opacity: 0.55;
+}
+.meow-static-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.meow-static-group-frame {
+  opacity: 0.7;
+}
+.meow-static-group-row .meow-selection-button {
+  margin-left: auto;
+}
+.meow-static-group-row .meow-selection-button + .meow-selection-button {
+  margin-left: 0;
+}
 .meow-selection-count {
   padding: 0 4px;
   white-space: nowrap;

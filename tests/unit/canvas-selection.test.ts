@@ -53,6 +53,7 @@ function setup(enabled = true) {
     4: entry(4, 0.8, -0.8), // (180, 180)
   };
   let active: number | null = 1;
+  let groupIds = new Set<number>();
   const host = {
     isEnabled: vi.fn(() => enabled),
     isIdle: vi.fn(() => true),
@@ -64,6 +65,7 @@ function setup(enabled = true) {
     restoreColor: vi.fn((e: CvatDrawnObjectEntry) => e.cuboid.setColor?.(e.data.labelColor!)),
     listUnfilteredFrameObjects: vi.fn(async (): Promise<PickableBox[] | null> => null),
     filterHistorySize: vi.fn(() => 0),
+    groupInfo: vi.fn(() => ({ size: groupIds.size, ids: groupIds as ReadonlySet<number> })),
     runAction: vi.fn(async () => undefined),
     activate: vi.fn(),
     toast: vi.fn(),
@@ -110,6 +112,7 @@ function setup(enabled = true) {
     shiftClick,
     shiftDrag,
     setActive: (id: number | null) => (active = id),
+    setGroup: (ids: number[]) => (groupIds = new Set(ids)),
   };
 }
 
@@ -254,7 +257,7 @@ describe('CanvasSelectionController', () => {
     const menu = document.querySelector('[role="menu"]')!;
     expect(
       [...menu.querySelectorAll('[role="group"]')].map((group) => group.getAttribute('aria-label'))
-    ).toEqual(['Cặp', 'Lọc', 'Hiển thị', 'Theo gốc', 'Khác']);
+    ).toEqual(['Cặp', 'Lọc', 'Hiển thị', 'Theo gốc', 'Nhóm đứng yên', 'Khác']);
     expect(menu.querySelector('[data-action="filter-restore"]')).toBeNull();
     expect(menu.querySelector('[data-action="swap-attributes"]')?.getAttribute('title')).toContain(
       'attribute'
@@ -262,6 +265,52 @@ describe('CanvasSelectionController', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(controller.ids()).toEqual([2]);
+    controller.dispose();
+  });
+
+  it('shows the Nhóm đứng yên group according to the group', () => {
+    const { controller, shiftClick, fire, setGroup } = setup();
+    shiftClick(client(0.5, 0));
+    const open = () => {
+      if (document.querySelector('[role="menu"]'))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      fire('contextmenu', client(0.5, 0), { button: 2 });
+      const group = document.querySelector('[role="group"][aria-label="Nhóm đứng yên"]');
+      return [...(group?.querySelectorAll('[data-action]') ?? [])].map((b) => [
+        b.getAttribute('data-action'),
+        b.textContent,
+      ]);
+    };
+    expect(open()).toEqual([['group-create', 'Ràng buộc nhóm (frame này)']]);
+    setGroup([1, 2]);
+    expect(open()).toEqual([
+      ['group-add', 'Thêm vào nhóm'],
+      ['group-remove', 'Bỏ khỏi nhóm'],
+      ['group-align', 'Căn theo xe này'],
+    ]);
+    setGroup([3]);
+    expect(open()).toEqual([['group-add', 'Thêm vào nhóm']]);
+    expect(document.querySelector('.meow-selection-toolbar [data-action^="group-"]')).toBeNull();
+    controller.dispose();
+  });
+
+  it('keeps the selection when the active object is changed through expectActive()', () => {
+    const { controller, shiftClick, setActive } = setup();
+    shiftClick(client(0.5, 0));
+    controller.expectActive(3);
+    setActive(3);
+    controller.contextChanged(5, 3);
+    expect(controller.ids()).toEqual([2]);
+    controller.contextChanged(5, 4);
+    expect(controller.ids()).toEqual([]);
+    controller.dispose();
+  });
+
+  it('select() takes only objects drawn on this frame', () => {
+    const { controller, entries } = setup();
+    expect(controller.select([2, 3, 99])).toBe(2);
+    expect(controller.ids().sort()).toEqual([2, 3]);
+    expect(entries[2]!.cuboid.setColor).toHaveBeenCalledWith(SELECTION_HIGHLIGHT_COLOR);
     controller.dispose();
   });
 
