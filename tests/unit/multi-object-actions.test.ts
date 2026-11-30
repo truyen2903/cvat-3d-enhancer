@@ -20,6 +20,12 @@ import {
   collectNeighborPins,
   type CvatStoreLike,
 } from '../../src/integration/cvat/runtime/cvat-annotation-write';
+import {
+  anchorTransform,
+  applyTransform,
+  type SceneTransform,
+} from '../../src/integration/cvat/runtime/static-anchor';
+import type { GroupMember } from '../../src/integration/cvat/runtime/static-group';
 
 const LABEL = {
   id: 1,
@@ -296,6 +302,7 @@ interface Shapeish {
 class FakeObject {
   public hidden = false;
   public lock = false;
+  public serverID?: number;
   public shapes: Record<number, Shapeish> = {};
   public constructor(
     public readonly clientID: number,
@@ -397,6 +404,9 @@ class FakeState {
   public readonly shapeType = 'cuboid';
   public readonly clientID: number;
   public readonly label = LABEL;
+  public get serverID(): number | undefined {
+    return this.model.serverID;
+  }
   public readonly outside = false;
   public readonly __internal: {
     save: (frame: number, state: FakeState) => FakeState;
@@ -929,5 +939,161 @@ describe('filters', () => {
     expect(w.dispatched).toHaveLength(0);
     expect(runner.filterHistory.size).toBe(0);
     expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('Ground truth'), 'error');
+  });
+});
+
+describe('static group actions', () => {
+  const A = [10, 0, 0, 0, 0, 0, 4, 2, 1.5];
+  const P = [20, 5, 1, 0, 0, 0.3, 3, 1, 1];
+  const MOVE: SceneTransform = { theta: Math.PI / 2, tx: 3, ty: -1, tz: 0.2 };
+  const at = (t: SceneTransform, box: number[]) => applyTransform(t, box)!.slice(0, 9);
+  const flip = (box: number[]) => {
+    const next = [...box];
+    next[5] = next[5]! + Math.PI;
+    return next;
+  };
+
+  // anchor track 4: keyframes 2, 7, 8, 9; target track 6: keyframes 2 and 10 (interpolated at 8)
+  function groupWorld() {
+    const w = createWorld({ frame: 2 });
+    const b = new FakeObject(4, 'track', w.history, 0);
+    b.shapes[2] = shapeish(A, {});
+    for (const f of [7, 8, 9]) b.shapes[f] = shapeish(at(MOVE, A), {});
+    const a = new FakeObject(6, 'track', w.history, 0);
+    a.shapes[2] = shapeish(P, {});
+    a.shapes[10] = shapeish([30, 5, 1, 0, 0, 0.3, 3, 1, 1], {});
+    w.objects.set(4, b);
+    w.objects.set(6, a);
+    let group: readonly GroupMember[] = [];
+    const toast = vi.fn();
+    const afterWrite = vi.fn();
+    const runner = new MultiObjectRunner({
+      getStore: () => w.store,
+      afterWrite,
+      toast,
+      group: { get: () => group, set: (next) => (group = next) },
+    });
+    return { ...w, a, b, runner, toast, afterWrite, group: () => group };
+  }
+  const review = (w: ReturnType<typeof groupWorld>) =>
+    ((w.root.annotation as Record<string, unknown>).workspace = 'Review');
+
+  it('creates at a clear frame and aligns elsewhere as one undo step', async () => {
+    const w = groupWorld();
+    expect(await w.runner.run('group-create', [6], 4)).toBe(true);
+    expect(w.group().map((m) => [m.clientID, m.refFrame])).toEqual([
+      [4, 2],
+      [6, 2],
+    ]);
+    w.frame.value = 8;
+    const before7 = [...w.a.snapshot(7).points];
+    const before8 = [...w.a.snapshot(8).points];
+    expect(await w.runner.run('group-align', [], 4)).toBe(true);
+    at(MOVE, P).forEach((v, i) => expect(w.a.snapshot(8).points[i]).toBeCloseTo(v));
+    expect(w.a.snapshot(7).points).toEqual(before7);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('xoay 90°'), 'success');
+    await w.nativeStep('undo');
+    w.a.snapshot(8).points.forEach((v, i) => expect(v).toBeCloseTo(before8[i]!));
+  });
+
+  it('adds through an anchor and guides when the anchor is not in the group', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [], 4);
+    w.frame.value = 8;
+    expect(await w.runner.run('group-add', [4], 6)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('trong nhóm'), 'error');
+    expect(await w.runner.run('group-add', [6], 4)).toBe(true);
+    expect(w.group().find((m) => m.clientID === 6)!.refFrame).toBe(8);
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('group move writes the anchor and the rest in one transaction', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    const anchorNow = [...w.b.snapshot(8).points.slice(0, 9)];
+    const moved = [...anchorNow];
+    moved[0] = moved[0]! + 1;
+    const before = [...w.a.snapshot(8).points];
+    expect(await w.runner.runGroupMove(4, moved)).toBe('group');
+    expect(w.job.annotations.saveStates).toHaveBeenCalledTimes(1);
+    expect(w.b.snapshot(8).points[0]).toBeCloseTo(moved[0]!);
+    const t = anchorTransform(A, moved)!;
+    at(t, P).forEach((v, i) => expect(w.a.snapshot(8).points[i]).toBeCloseTo(v));
+    await w.nativeStep('undo');
+    expect(w.b.snapshot(8).points[0]).toBeCloseTo(anchorNow[0]!);
+    w.a.snapshot(8).points.forEach((v, i) => expect(v).toBeCloseTo(before[i]!));
+  });
+
+  it('group move with a flipped anchor writes only the anchor and says why', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    for (const f of [7, 9]) w.b.shapes[f]!.points = flip(w.b.shapes[f]!.points);
+    const before = [...w.a.snapshot(8).points];
+    const moved = [...w.b.snapshot(8).points.slice(0, 9)];
+    moved[0] = moved[0]! + 1;
+    expect(await w.runner.runGroupMove(4, moved)).toBe('single');
+    expect(w.b.snapshot(8).points[0]).toBeCloseTo(moved[0]!);
+    expect(w.a.snapshot(8).points).toEqual(before);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('di chuyển riêng'), 'error');
+  });
+
+  it('a second align within 10 s overrides the flip refusal', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    for (const f of [7, 9]) w.b.shapes[f]!.points = flip(w.b.shapes[f]!.points);
+    expect(await w.runner.run('group-align', [], 4)).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('lần nữa'), 'error');
+    expect(await w.runner.run('group-align', [], 4)).toBe(true);
+  });
+
+  it('aligns every frame, skipping a flipped one, one undo step per frame', async () => {
+    const w = groupWorld();
+    Object.assign(w.job, { startFrame: 1, stopFrame: 5 });
+    const T = (f: number): SceneTransform => ({ theta: 0.2 * f, tx: f, ty: 0, tz: 0 });
+    w.b.shapes = {};
+    for (let f = 1; f <= 5; f += 1) w.b.shapes[f] = shapeish(at(T(f), A), {});
+    w.b.shapes[3]!.points = flip(w.b.shapes[3]!.points);
+    w.a.shapes = { 1: shapeish(at(T(1), P), {}), 5: shapeish([0, 0, 0, 0, 0, 0, 3, 1, 1], {}) };
+    w.frame.value = 1;
+    await w.runner.run('group-create', [6], 4);
+    expect(await w.runner.countAnchorFrames(4)).toBe(5);
+    expect(await w.runner.runGroupAllFrames(4)).toBe(true);
+    expect(w.job.annotations.saveStates).toHaveBeenCalledTimes(4);
+    for (const f of [2, 4, 5])
+      at(T(f), P).forEach((v, i) => expect(w.a.snapshot(f).points[i]).toBeCloseTo(v));
+    expect(3 in w.a.shapes).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('bỏ 1 frame'), 'error');
+  });
+
+  it('Review blocks writes to annotations but not group edits', async () => {
+    const w = groupWorld();
+    review(w);
+    expect(await w.runner.run('group-create', [6], 4)).toBe(true);
+    expect(await w.runner.run('group-align', [], 4)).toBe(false);
+    expect(await w.runner.runGroupMove(4, [...A])).toBe('failed');
+    expect(await w.runner.runGroupAllFrames(4)).toBe(false);
+    expect(await w.runner.run('group-remove', [6], 4)).toBe(true);
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('offers group actions only when they apply', () => {
+    const ids = (a: Parameters<typeof availableActions>[0]) =>
+      availableActions(a)
+        .map((d) => d.id)
+        .filter((id) => id.startsWith('group-'));
+    const base = { selectionSize: 2, pair: false, hasSource: true, filterHistorySize: 0 };
+    expect(ids(base)).toEqual(['group-create']);
+    expect(ids({ ...base, groupSize: 3 })).toEqual(['group-add']);
+    expect(ids({ ...base, groupSize: 3, activeInGroup: true, selectedInGroup: 1 })).toEqual([
+      'group-add',
+      'group-remove',
+      'group-align',
+    ]);
+    expect(ids({ ...base, selectionSize: 0, groupSize: 3, activeInGroup: true })).toEqual([
+      'group-align',
+    ]);
   });
 });

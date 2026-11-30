@@ -17,6 +17,18 @@ import {
   type WriteSummary,
 } from './cvat-annotation-write';
 import type { MeowToastKind } from './meow-toast';
+import {
+  isMember,
+  planGroupAdd,
+  planGroupAlign,
+  planGroupCreate,
+  planGroupRemove,
+  remapMembers,
+  type GroupAlignResult,
+  type GroupError,
+  type GroupMember,
+} from './static-group';
+import { STATIC_GROUP_MAX_MEMBERS } from './static-group-store';
 
 export type MultiActionId =
   | 'swap-geometry'
@@ -33,12 +45,16 @@ export type MultiActionId =
   | 'sync-size-track'
   | 'add-surroundings'
   | 'set-source'
-  | 'clear';
+  | 'clear'
+  | 'group-create'
+  | 'group-add'
+  | 'group-remove'
+  | 'group-align';
 
 export interface MultiActionDef {
   readonly id: MultiActionId;
   readonly label: string;
-  readonly scope: 'pair' | 'cluster' | 'selection';
+  readonly scope: 'pair' | 'cluster' | 'selection' | 'group';
 }
 
 export const MULTI_ACTIONS: readonly MultiActionDef[] = [
@@ -62,6 +78,18 @@ export const MULTI_ACTIONS: readonly MultiActionDef[] = [
   { id: 'add-surroundings', label: 'Thêm vật thể xung quanh', scope: 'selection' },
   { id: 'set-source', label: 'Đặt làm gốc', scope: 'selection' },
   { id: 'clear', label: 'Bỏ chọn', scope: 'selection' },
+  {
+    id: 'group-create',
+    label: 'Ràng buộc các xe đang chọn thành nhóm đứng yên (frame này)',
+    scope: 'group',
+  },
+  { id: 'group-add', label: 'Thêm xe đang chọn vào nhóm, qua mốc đang active', scope: 'group' },
+  { id: 'group-remove', label: 'Bỏ xe đang chọn khỏi nhóm', scope: 'group' },
+  {
+    id: 'group-align',
+    label: 'Căn cả nhóm theo xe đang active (frame này, Alt+M)',
+    scope: 'group',
+  },
 ];
 
 /* ---------------------------------------------------------------- pure planning */
@@ -353,10 +381,24 @@ export interface ActionAvailability {
   readonly pair: boolean;
   readonly hasSource: boolean;
   readonly filterHistorySize: number;
+  /** Static group of the current job (0 when none). */
+  readonly groupSize?: number;
+  /** The active object is in the group. */
+  readonly activeInGroup?: boolean;
+  /** Selected objects (besides the active one) that are in the group. */
+  readonly selectedInGroup?: number;
 }
 
 export function availableActions(ctx: ActionAvailability): MultiActionDef[] {
   return MULTI_ACTIONS.filter((def) => {
+    if (def.scope === 'group') {
+      const size = ctx.groupSize ?? 0;
+      if (def.id === 'group-create') return size === 0 && ctx.selectionSize > 0;
+      // Shown without a grouped anchor too, so the toast can explain what is missing.
+      if (def.id === 'group-add') return size > 0 && ctx.selectionSize > 0;
+      if (def.id === 'group-remove') return (ctx.selectedInGroup ?? 0) > 0;
+      return size > 0 && !!ctx.activeInGroup;
+    }
     if (def.scope === 'pair') return ctx.pair && (def.id !== 'sync-source-target' || ctx.hasSource);
     if (def.id === 'filter-restore') return ctx.filterHistorySize > 0;
     if (
@@ -392,6 +434,31 @@ export interface MultiActionHost {
   /** Called once after a batch finished writing and Redux was refreshed. */
   afterWrite: () => void;
   toast: (message: string, kind: MeowToastKind) => void;
+  /** Static group of the current job; absent when the feature is not wired. */
+  group?: {
+    get: () => readonly GroupMember[];
+    set: (next: readonly GroupMember[]) => void;
+  };
+}
+
+const GROUP_ERROR_SHORT: Record<GroupError, string> = {
+  'anchor-not-in-group': 'mốc không thuộc nhóm',
+  'anchor-invalid': 'mốc không hợp lệ',
+  'anchor-size': 'mốc đổi kích thước',
+  'anchor-flip': 'mốc có thể bị lật',
+  'anchor-mismatch': 'mốc không khớp label',
+};
+
+const degreesOf = (theta: number): number => Math.round((theta * 180) / Math.PI);
+
+function anchorBoxIn(
+  states: readonly CvatObjectStateLike[] | null,
+  anchor: number
+): number[] | null {
+  const at = states?.find((s) => s.clientID === anchor);
+  return at && !at.outside && Array.isArray(at.points) && at.points.length >= 9
+    ? at.points.slice(0, 9)
+    : null;
 }
 
 interface RunScope {
@@ -560,24 +627,30 @@ export class MultiObjectRunner {
     selection: readonly number[],
     activeID: number | null
   ): Promise<boolean> {
-    if (this.busy) return false;
+    // Editing Meow's own group never touches CVAT annotations, so Review may do it.
+    const isWrite = !id.startsWith('filter') && (!id.startsWith('group-') || id === 'group-align');
+    return this.scoped(isWrite, false, () => this.dispatch(id, selection, activeID));
+  }
+
+  /** Busy guard, Review gate and frame/job scope shared by every public action. Never throws. */
+  private async scoped<T>(isWrite: boolean, fallback: T, fn: () => Promise<T>): Promise<T> {
+    if (this.busy) return fallback;
     this.busy = true;
     try {
       const ctx = readCvatContext(this.host.getStore());
-      const isWrite = !id.startsWith('filter');
       if (isWrite && ctx.workspace === 'Review') {
         this.host.toast('Không sửa được object trong workspace Review', 'error');
-        return false;
+        return fallback;
       }
       if (ctx.frame === null || !ctx.job) {
         this.host.toast('Không đọc được frame hiện tại', 'error');
-        return false;
+        return fallback;
       }
       this.scope = { frame: ctx.frame, job: ctx.job };
-      return await this.dispatch(id, selection, activeID);
+      return await fn();
     } catch (error: unknown) {
       this.host.toast(error instanceof Error ? error.message : 'Thao tác thất bại', 'error');
-      return false;
+      return fallback;
     } finally {
       this.scope = null;
       this.busy = false;
@@ -604,6 +677,11 @@ export class MultiObjectRunner {
       case 'pin-bottom':
       case 'sync-size':
         return this.runCluster(id, selection, activeID);
+      case 'group-create':
+      case 'group-add':
+      case 'group-remove':
+      case 'group-align':
+        return this.runGroup(id, selection, activeID);
       case 'pin-bottom-forward':
       case 'sync-size-track':
         return this.runClusterFrames(id, selection, activeID);
@@ -903,6 +981,326 @@ export class MultiObjectRunner {
       notes
     );
     return total.written > 0;
+  }
+
+  /* ---------------------------------------------------------------- static groups */
+
+  /** Anchor + frame for which the next group action may ignore the neighbour flip check. */
+  private flipOverride: { anchor: number; frame: number; until: number } | null = null;
+
+  private groupError(error: GroupError, anchor?: number): void {
+    const text: Record<GroupError, string> = {
+      'anchor-not-in-group': 'Click một xe đã có trong nhóm làm mốc trước.',
+      'anchor-invalid': 'Mốc không có hộp 3D hợp lệ ở frame này (cần track, không outside).',
+      'anchor-size': 'Mốc đổi kích thước > 10% so với lúc lưu; kiểm tra lại mốc.',
+      'anchor-flip':
+        'Mốc lệch hướng > 90° so với frame kề (có thể bị lật). Nếu bạn chắc mốc đúng, chạy lại lần nữa trong 10 giây.',
+      'anchor-mismatch': 'Mốc không còn khớp label đã lưu (ID đã đổi?); chọn mốc khác.',
+    };
+    if (error === 'anchor-flip' && anchor !== undefined && this.scope)
+      this.flipOverride = { anchor, frame: this.scope.frame, until: Date.now() + 10_000 };
+    this.host.toast(text[error], 'error');
+  }
+
+  /** One-shot: true when the user repeats right after an `anchor-flip` refusal. */
+  private takeFlipOverride(anchor: number): boolean {
+    const o = this.flipOverride;
+    this.flipOverride = null;
+    return !!o && o.anchor === anchor && o.frame === this.scope?.frame && Date.now() < o.until;
+  }
+
+  /** Anchor boxes on f−1 / f+1 for the flip check; null when the frame changed meanwhile. */
+  private async neighborAnchors(anchor: number): Promise<number[][] | null> {
+    const scope = this.scope!;
+    const boxes: number[][] = [];
+    for (const frame of [scope.frame - 1, scope.frame + 1]) {
+      if (frame < 0 || (scope.job.stopFrame !== undefined && frame > scope.job.stopFrame)) continue;
+      const states = await readFrameStates(scope.job, frame);
+      if (!this.isCurrent()) return null;
+      const box = anchorBoxIn(states, anchor);
+      if (box) boxes.push(box);
+    }
+    return boxes;
+  }
+
+  /** Every object of the current frame (outside included); re-binds the group to this load. */
+  private async loadGroupFrame(): Promise<{
+    members: readonly GroupMember[];
+    all: CvatObjectStateLike[];
+    byId: Map<number, CvatObjectStateLike>;
+  } | null> {
+    const store = this.host.group;
+    if (!store) {
+      this.host.toast('Nhóm đứng yên chưa sẵn sàng', 'error');
+      return null;
+    }
+    const scope = this.scope!;
+    const all = await readFrameStates(scope.job, scope.frame);
+    if (!this.isCurrent() || !all) {
+      this.host.toast(all ? ABORTED : 'Không đọc được object của frame hiện tại', 'error');
+      return null;
+    }
+    let members = store.get();
+    const remapped = remapMembers(members, all);
+    if (remapped.changed) {
+      store.set(remapped.members);
+      members = remapped.members;
+    }
+    const byId = new Map<number, CvatObjectStateLike>();
+    for (const state of all)
+      if (typeof state.clientID === 'number') byId.set(state.clientID, state);
+    return { members, all, byId };
+  }
+
+  private async runGroup(
+    id: 'group-create' | 'group-add' | 'group-remove' | 'group-align',
+    selection: readonly number[],
+    activeID: number | null
+  ): Promise<boolean> {
+    const loaded = await this.loadGroupFrame();
+    if (!loaded) return false;
+    const { members, all, byId } = loaded;
+    const store = this.host.group!;
+    const scope = this.scope!;
+
+    if (id === 'group-remove') {
+      const result = planGroupRemove(members, selection);
+      if (!result.removed) {
+        this.host.toast('Không có xe nào đang chọn nằm trong nhóm', 'info');
+        return false;
+      }
+      store.set(result.members);
+      this.host.toast(`Đã bỏ ${result.removed} xe khỏi nhóm`, 'success');
+      return true;
+    }
+    if (id === 'group-create') {
+      if (members.length) {
+        this.host.toast('Đã có nhóm; dùng Thêm vào nhóm, hoặc Xoá nhóm trên bảng', 'error');
+        return false;
+      }
+      const ids = [...new Set(activeID === null ? selection : [activeID, ...selection])];
+      const states = ids.map((x) => byId.get(x)).filter((s): s is CvatObjectStateLike => !!s);
+      const result = planGroupCreate(states, scope.frame);
+      if (!result.members.length) {
+        this.host.toast('Không có track cuboid hợp lệ trong vùng chọn', 'error');
+        return false;
+      }
+      store.set(result.members);
+      this.host.toast(
+        `Đã ràng buộc ${result.members.length} xe (frame ${scope.frame})` +
+          (result.skipped ? `; bỏ qua ${result.skipped} vật không hợp lệ / outside` : ''),
+        'success'
+      );
+      return true;
+    }
+    const anchor = activeID === null ? undefined : byId.get(activeID);
+    if (activeID === null || !anchor || !members.some((m) => isMember(m, anchor))) {
+      this.groupError('anchor-not-in-group');
+      return false;
+    }
+    const neighbors = await this.neighborAnchors(activeID);
+    if (!neighbors) {
+      this.host.toast(ABORTED, 'error');
+      return false;
+    }
+    const allowFlip = this.takeFlipOverride(activeID);
+
+    if (id === 'group-add') {
+      const others = selection
+        .filter((x) => x !== activeID)
+        .map((x) => byId.get(x))
+        .filter((s): s is CvatObjectStateLike => !!s);
+      if (!others.length) {
+        this.host.toast('Chưa chọn xe cần thêm (Shift+click hoặc Shift+kéo khung)', 'error');
+        return false;
+      }
+      const result = planGroupAdd(members, anchor, others, scope.frame, neighbors, allowFlip);
+      if ('error' in result) {
+        this.groupError(result.error, activeID);
+        return false;
+      }
+      if (result.members.length > STATIC_GROUP_MAX_MEMBERS) {
+        this.host.toast(`Nhóm tối đa ${STATIC_GROUP_MAX_MEMBERS} xe`, 'error');
+        return false;
+      }
+      if (!result.added && !result.updated) {
+        this.host.toast('Không có track cuboid hợp lệ để thêm', 'error');
+        return false;
+      }
+      store.set(result.members);
+      const notes: string[] = [];
+      if (result.skipped) notes.push(`bỏ qua ${result.skipped} vật không hợp lệ / outside`);
+      if (result.nearSquare) notes.push('mốc gần vuông: không phát hiện được lệch 90°');
+      this.host.toast(
+        `Đã thêm ${result.added}, cập nhật ${result.updated} xe qua mốc #${activeID} (frame ${scope.frame}; xoay ${degreesOf(result.theta)}°)` +
+          (notes.length ? `; ${notes.join(', ')}` : ''),
+        'success'
+      );
+      return true;
+    }
+
+    // group-align
+    const plan = planGroupAlign(members, anchor, null, all, neighbors, allowFlip);
+    if ('error' in plan) {
+      this.groupError(plan.error, activeID);
+      return false;
+    }
+    return this.commitGroupPlan(plan, activeID, 'Đã căn');
+  }
+
+  private async commitGroupPlan(
+    plan: Exclude<GroupAlignResult, { error: GroupError }>,
+    anchor: number,
+    verb: string
+  ): Promise<boolean> {
+    const notes: string[] = [];
+    if (plan.missing) notes.push(`${plan.missing} xe vắng / outside ở frame này`);
+    if (plan.mismatched) notes.push(`${plan.mismatched} xe không khớp label đã lưu nên không ghi`);
+    const writes = plan.anchorWrite ? [plan.anchorWrite, ...plan.writes] : plan.writes;
+    if (!plan.writes.length && !plan.anchorWrite) {
+      this.host.toast(`Không có xe nào để căn (${notes.join(', ') || 'nhóm chỉ có mốc'})`, 'error');
+      return false;
+    }
+    const summary = await this.commit(writes, false);
+    if (!summary) return false;
+    if (plan.nearSquare)
+      notes.push('mốc gần vuông: không phát hiện được lệch 90°, nên dùng mốc dài');
+    const errorText = plan.errorAt1Deg.toFixed(1).replace('.', ',');
+    this.report(
+      summary,
+      `${verb} ${plan.writes.length} xe theo mốc #${anchor} (xoay ${degreesOf(plan.theta)}°; sai ~${errorText} m nếu yaw mốc lệch 1°)`,
+      notes,
+      plan.missing > 0 || plan.mismatched > 0
+    );
+    return summary.written > 0;
+  }
+
+  /**
+   * Keyboard group move (cách C): the anchor's new box and the rest of the group are written in one
+   * `saveStates` transaction. When the follow plan is refused, only the anchor moves ('single').
+   * 'failed' means nothing was written and the caller should save the anchor its usual way.
+   */
+  public async runGroupMove(
+    clientID: number,
+    points: number[]
+  ): Promise<'group' | 'single' | 'failed'> {
+    return this.scoped(true, 'failed' as const, async () => {
+      const loaded = await this.loadGroupFrame();
+      if (!loaded) return 'failed';
+      const anchor = loaded.byId.get(clientID);
+      if (!anchor || !loaded.members.some((m) => isMember(m, anchor))) return 'failed';
+      const neighbors = await this.neighborAnchors(clientID);
+      if (!neighbors) return 'failed';
+      const plan = planGroupAlign(
+        loaded.members,
+        anchor,
+        points,
+        loaded.all,
+        neighbors,
+        this.takeFlipOverride(clientID)
+      );
+      if (!('error' in plan))
+        return (await this.commitGroupPlan(plan, clientID, 'Đã kéo theo')) ? 'group' : 'failed';
+      const summary = await this.commit([{ state: anchor, points }], false);
+      if (!summary || summary.written === 0) return 'failed';
+      if (plan.error === 'anchor-flip')
+        this.flipOverride = {
+          anchor: clientID,
+          frame: this.scope!.frame,
+          until: Date.now() + 10_000,
+        };
+      this.host.toast(
+        `Đã di chuyển riêng #${clientID}, chưa kéo theo nhóm: ${GROUP_ERROR_SHORT[plan.error]}` +
+          (plan.error === 'anchor-flip' ? '. Nhấn lại phím trong 10 giây để vẫn kéo theo.' : ''),
+        'error'
+      );
+      return 'single';
+    });
+  }
+
+  /** Frames in [startFrame, stopFrame] where the anchor is inside; null when unreadable. */
+  public async countAnchorFrames(anchor: number): Promise<number | null> {
+    return this.scoped(false, null, async () => {
+      const scope = this.scope!;
+      let count = 0;
+      for (let f = scope.job.startFrame ?? 0; f <= (scope.job.stopFrame ?? scope.frame); f += 1) {
+        if (anchorBoxIn(await readFrameStates(scope.job, f), anchor)) count += 1;
+      }
+      return count;
+    });
+  }
+
+  /**
+   * "Mọi frame": aligns the group on every frame where the anchor is inside, using the anchor's box
+   * on that frame. Each frame is its own `saveStates` transaction (one Ctrl+Z per frame); frames
+   * whose anchor is refused (flip, size, label) are skipped and counted.
+   */
+  public async runGroupAllFrames(anchor: number): Promise<boolean> {
+    return this.scoped(true, false, async () => {
+      const store = this.host.group;
+      if (!store) return false;
+      const scope = this.scope!;
+      const members = store.get();
+      const first = scope.job.startFrame ?? 0;
+      const last = scope.job.stopFrame ?? scope.frame;
+      const read = async (f: number) =>
+        f < first || f > last ? null : readFrameStates(scope.job, f);
+      let prev: CvatObjectStateLike[] | null = await read(first - 1);
+      let cur: CvatObjectStateLike[] | null = await read(first);
+      let frames = 0;
+      let written = 0;
+      let undoSteps = 0;
+      const skipped = new Map<GroupError, number>();
+      for (let f = first; f <= last; f += 1) {
+        const next = await read(f + 1);
+        const anchorState = cur?.find((s) => s.clientID === anchor && !s.outside);
+        if (cur && anchorState) {
+          frames += 1;
+          if (frames > MAX_MULTI_FRAME_WRITES) {
+            this.host.toast(`Quá ${MAX_MULTI_FRAME_WRITES} frame; dừng ở frame ${f}`, 'error');
+            break;
+          }
+          const remapped = remapMembers(members, cur).members;
+          const neighbors = [anchorBoxIn(prev, anchor), anchorBoxIn(next, anchor)].filter(
+            (b): b is number[] => !!b
+          );
+          const plan = planGroupAlign(remapped, anchorState, null, cur, neighbors, false);
+          if ('error' in plan) {
+            skipped.set(plan.error, (skipped.get(plan.error) ?? 0) + 1);
+          } else if (plan.writes.length) {
+            const summary = await writeStatesAtFrame(plan.writes, f, {
+              job: scope.job,
+              lastFrame: last,
+              pinNeighbors: false,
+            });
+            written += summary.written > 0 ? 1 : 0;
+            undoSteps += summary.undoSteps;
+          }
+        }
+        prev = cur;
+        cur = next;
+      }
+      if (written > 0) {
+        if (this.isCurrent()) {
+          const ctx = readCvatContext(this.host.getStore());
+          await refreshCvatAnnotations(
+            this.host.getStore(),
+            { frame: scope.frame, job: scope.job },
+            ctx.groundTruthShown ? 'update' : 'fetch'
+          );
+        }
+        this.host.afterWrite();
+      }
+      const skippedCount = [...skipped.values()].reduce((a, b) => a + b, 0);
+      const notes = [...skipped].map(([error, n]) => `bỏ ${n} frame: ${GROUP_ERROR_SHORT[error]}`);
+      if (undoSteps > 1) notes.push(`hoàn tác cần Ctrl+Z ${undoSteps} lần`);
+      this.host.toast(
+        `Đã căn nhóm trên ${written} frame theo mốc #${anchor}` +
+          (notes.length ? ` (${notes.join('; ')})` : ''),
+        written > 0 && skippedCount === 0 ? 'success' : 'error'
+      );
+      return written > 0;
+    });
   }
 
   private async runHidden(hide: boolean, selection: readonly number[]): Promise<boolean> {

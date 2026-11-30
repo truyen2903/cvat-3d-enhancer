@@ -554,6 +554,10 @@ export class CanvasSelectionController {
       'add-surroundings': 'Thêm xung quanh',
       'set-source': 'Đặt làm gốc',
       clear: 'Bỏ chọn',
+      'group-create': 'Ràng buộc nhóm (frame này)',
+      'group-add': 'Thêm vào nhóm',
+      'group-remove': 'Bỏ khỏi nhóm',
+      'group-align': 'Căn theo xe này',
     };
     return labels[id];
   }
