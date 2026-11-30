@@ -52,6 +52,9 @@ Sau:   ( 2 chọn | ⇄ Tráo | ▽ Chỉ cụm | Ẩn | ⋯ | × )
        | Kích thước: frame này / mọi frame |
        | Đặt theo mốc tĩnh              |
        |--------------------------------|
+       | Nhóm đứng yên                  |
+       | Ràng buộc / Thêm / Bỏ / Căn    |
+       |--------------------------------|
        | Khác                           |
        | Thêm xung quanh / Đặt làm gốc / Bỏ chọn |
        +--------------------------------+

@@ -111,6 +111,20 @@ Menu khi có **cụm** (chọn bằng khung):
 - **Thêm xung quanh**: thêm các object (kể cả object đang bị filter ẩn) có tâm nằm quanh vùng chọn trên màn hình, đọc từ dữ liệu annotation đã có trong trình duyệt, không gọi server. Nếu không đọc được dữ liệu chưa lọc, Meow chỉ lấy các object đang hiển thị và nói rõ trong toast.
 - **Đặt làm gốc**: chuột phải đúng box đã chọn rồi chọn mục này để làm object active.
 
+### Nhóm đứng yên (dãy xe đỗ, dữ liệu LiDAR theo xe)
+
+Cho các vật **đứng yên** giữ nguyên khoảng cách, độ cao và hướng với nhau (ví dụ dãy xe đỗ trên vỉa hè) khi pre-label bị lệch hoặc che ở một số frame.
+
+1. **Ràng buộc nhóm** — ở frame thấy rõ dàn xe nhất: chỉnh chuẩn vị trí, hướng, độ nghiêng từng xe; click một xe, Shift+kéo khung chọn cả dãy, chuột phải → **Nhóm đứng yên → Ràng buộc nhóm (frame này)**.
+2. **Thêm vào nhóm** — xe nào frame đó bị che: sang frame thấy rõ nó, click một xe đã có trong nhóm (chỉnh đúng ở frame này), Shift+click xe cần thêm → **Thêm vào nhóm**.
+3. **Chọn mốc** — click xe tin cậy nhất, hoặc nút **⊙** trên bảng.
+4. **Căn** — trên bảng chọn **Phạm vi: Frame này** (hoặc **Alt+M**) hay **Mọi frame** (hỏi xác nhận số frame; mỗi frame một Ctrl+Z; dùng box của mốc ở từng frame, nên hãy chọn mốc có pre-label bám tốt nhất).
+5. **🔗 Kéo theo** (mặc định tắt) — bật trên bảng thì:
+   - kéo / xoay / nhập số cho **một** xe trong nhóm: sau khi CVAT lưu, cả nhóm đi theo xe đó. Hoàn tác cần **Ctrl+Z 2 lần** (thao tác của bạn + phần kéo theo); Ctrl+Z / redo không làm nhóm tự kéo lại;
+   - **WASD/QE** trong Top/Side/Front trên một xe của nhóm: dịch / xoay **cả nhóm**, **một** lần Ctrl+Z.
+
+Meow từ chối khi kích thước mốc lệch > 10% so với lúc ràng buộc, hoặc mốc lệch > 90° so với chính nó ở frame kề (có thể bị lật; chạy lại trong 10 giây để vẫn thực hiện). Phép xoay dùng ma trận (đúng cả với box nghiêng); nhóm nhớ xe theo ID server nên tải lại trang vẫn đúng xe, và không bao giờ ghi vào xe khác label. Sai số tăng theo khoảng cách tới mốc (toast báo mức lệch nếu yaw mốc sai 1°). Chỉ hỗ trợ **track**.
+
 Với track, ghi tại frame f biến f thành keyframe. Để các frame lân cận không bị lệch, Meow đặt **keyframe giữ nguyên giá trị** tại f−1 và f+1 nếu hai frame đó đang được nội suy (nằm trong track, không outside); các keyframe ghim này được ghi khi tạm đóng băng lịch sử nên không tạo bước undo, và vẫn ở lại sau khi undo (đúng giá trị nội suy cũ nên hình học track không đổi).
 
 **Mỗi thao tác Meow là đúng một bước Ctrl+Z.** Meow ghi qua `job.annotations.saveStates` của CVAT (cùng cơ chế CVAT dùng khi di chuyển nhiều object đã chọn): tráo, đồng bộ, ghim đáy, ẩn/hiện nhiều object được hoàn tác / làm lại bằng **một** lần Ctrl+Z / Ctrl+Shift+Z hoặc nút Undo/Redo. Ghi thất bại giữa chừng thì CVAT hoàn lại tất cả. Với bản CVAT cũ chưa có `saveStates`, Meow quay về ghi từng object và toast cho biết cần Ctrl+Z bao nhiêu lần.

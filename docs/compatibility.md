@@ -230,6 +230,17 @@ Robustness rules: gestures start only when `annotation.canvas.activeControl` is 
   native undo step). Yaw-only: `xy = xyB_f + Rot(Δψ)(xyA_K − xyB_K)`, `z` shifts with the anchor.
   Refused when the anchor is not a keyframe at f, changed size > 10 % or yaw > 135° since K.
   Plain shapes are not supported (no stable clientID across frames).
+- Static groups (`group-*`) are stored per job in the page's `localStorage` under
+  `meow.staticGroup.v1.<jobId>` (index `meow.staticGroup.v1.index`, 300 members, 20 jobs),
+  validated on read; keys of the removed static lists (`meow.staticList.v1.*`) are purged on start.
+  Aligning applies `c' = Rz(θ)c + t`, `R' = Rz(θ)·R` from the anchor and writes through
+  `saveStates`. Follow mode reads Redux `annotation.annotations.history.undo/redo` lengths: only an
+  undo growth with an empty redo stack (before and after) counts as a new user edit, so undo / redo
+  never re-trigger it; Meow's own writes are recognised by `MultiObjectRunner.writeSerial`. Keyboard
+  group moves intercept the ortho editor's `commitPoints` and write anchor + group in one
+  transaction. "Mọi frame" writes each frame as its own transaction (`pinNeighbors: false`). Alt+M is
+  captured only while a group exists; a clash with CVAT shortcuts has not been verified against a
+  live build.
 
 ### Single undo step per Meow action
 

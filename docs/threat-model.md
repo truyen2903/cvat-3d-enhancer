@@ -65,6 +65,7 @@ flowchart LR
 | **TM-03** | Credential theft via `chrome.storage.local`, `localStorage`, DOM inspection, or console logs. | PATs are never stored in `chrome.storage.local` or `localStorage`; stored only in memory / `chrome.storage.session` (`TRUSTED_CONTEXTS`); never sent across `PageBridge`; `Logger` automatically redacts `Bearer`, `Token`, `Authorization`, `cookie`, and `pat` fields. | `tests/security/security-suite.test.ts` (#7, #8, #9) |
 | **TM-04** | Cross-origin credential leakage or downgrade to plaintext HTTP. | `validateCvatOrigin` and `buildSafeCvatApiUrl` enforce HTTPS (allowing HTTP only on `localhost`/`127.0.0.1`), reject embedded URL credentials, and require membership in `DEFAULT_AUTHORIZED_ORIGINS`. | `tests/security/security-suite.test.ts` (#3, #4) |
 | **TM-05** | Malicious CVAT DOM spoofing authentication state via `data-*` attributes. | `AuthenticationManager` never reads DOM attributes to determine authentication; always verifies via same-origin `/api/users/self`. | `tests/security/security-suite.test.ts` (#6) |
+| **TM-06** | Page script tampers with Meow's static groups in `localStorage` (`meow.staticGroup.v1.*`) to inject markup or crash the page bridge. | Groups hold only geometry; every read is validated (finite numbers, 9-element boxes, positive sizes, bounded labels) and broken members are dropped; labels are rendered with `textContent`; writes still go through CVAT's own `saveStates`. | `tests/unit/static-group-store.test.ts`, `tests/unit/static-group-panel.test.ts` |
 
 ## 6. Residual Risks
 
