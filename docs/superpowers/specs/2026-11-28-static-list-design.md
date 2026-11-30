@@ -1,5 +1,7 @@
 # Danh sách đứng yên (static list) — design
 
+> **Đã thay thế** bởi `2026-11-30-static-follow-design.md` / `2026-11-30-static-follow.md`; code của bản này đã bị gỡ.
+
 Ngày 2026-11-28. Thay thế mục `place-by-anchor` của
 `2026-11-28-static-anchor-design.md` (PR #1, chưa merge). Trạng thái: chờ duyệt. Pre-label là **track** (bạn xác nhận):
 ghép vật giữa các frame theo clientID.

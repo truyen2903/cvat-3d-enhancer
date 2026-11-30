@@ -289,67 +289,6 @@ export function ensureMeowStyle(doc: Document): void {
   border-radius: 20px;
   box-shadow: 0 2px 8px #0002;
 }
-.meow-static-list {
-  position: fixed;
-  z-index: 2147482400;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-width: min(420px, calc(100vw - 24px));
-  max-height: min(360px, calc(100vh - 80px));
-  padding: 6px 8px;
-  background: var(--meow-bg);
-  color: var(--meow-text);
-  border: 1px solid var(--meow-border);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px #0002;
-}
-.meow-static-list-header {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.meow-static-list-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-}
-.meow-static-list-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  padding: 0 4px;
-  border-radius: 4px;
-  white-space: nowrap;
-}
-.meow-static-list-row[aria-current="true"] {
-  background: var(--meow-hover);
-  font-weight: 600;
-}
-.meow-static-list-row[data-present="false"] {
-  opacity: 0.55;
-}
-.meow-static-list-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 120px;
-}
-.meow-static-list-via,
-.meow-static-list-footer {
-  opacity: 0.7;
-}
-.meow-static-list-warn {
-  color: var(--ant-color-warning, #d48806);
-}
-.meow-static-list-row .meow-selection-button {
-  margin-left: auto;
-}
-.meow-static-list-row .meow-selection-button + .meow-selection-button {
-  margin-left: 0;
-}
 .meow-selection-count {
   padding: 0 4px;
   white-space: nowrap;

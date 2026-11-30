@@ -50,9 +50,7 @@ Sau:   ( 2 chọn | ⇄ Tráo | ▽ Chỉ cụm | Ẩn | ⋯ | × )
        | Theo gốc                       |
        | Ghim đáy: frame này / → cuối track |
        | Kích thước: frame này / mọi frame |
-       |--------------------------------|
-       | Đứng yên                       |
-       | Tạo / Thêm-cập nhật / Bỏ / Căn |
+       | Đặt theo mốc tĩnh              |
        |--------------------------------|
        | Khác                           |
        | Thêm xung quanh / Đặt làm gốc / Bỏ chọn |

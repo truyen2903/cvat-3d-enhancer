@@ -65,8 +65,6 @@ import {
 import { CanvasSelectionController } from '../integration/cvat/runtime/canvas-selection';
 import type { ProjectionCamera } from '../integration/cvat/runtime/canvas-picking';
 import { MultiObjectRunner } from '../integration/cvat/runtime/multi-object-actions';
-import { StaticListStore } from '../integration/cvat/runtime/static-list-store';
-import { StaticListPanel } from '../integration/cvat/runtime/static-list-panel';
 import {
   readCvatContext,
   readUnfilteredFrameStates,
@@ -252,7 +250,6 @@ export class PageBridgeRuntimeHost {
   );
   private trackGhosts: TrackGhostOverlay | null = null;
   private selection: CanvasSelectionController | null = null;
-  private staticList: StaticListPanel | null = null;
   private baseGuide: CuboidBaseGuide | null = null;
   private cachedInstance: CvatCanvas3dLike | null = null;
   private domSyncRafId: number | null = null;
@@ -391,75 +388,7 @@ export class PageBridgeRuntimeHost {
           : null;
       }
     ));
-    const activateObject = (clientID: number): void => {
-      this.reduxStore?.dispatch({
-        type: 'ACTIVATE_OBJECT',
-        payload: {
-          activatedStateID: clientID,
-          activatedElementID: null,
-          activatedAttributeID: null,
-        },
-      });
-    };
-    let staticStorage: Storage | null = null;
-    try {
-      staticStorage = this.win.localStorage;
-    } catch {
-      staticStorage = null;
-    }
-    const staticList = (this.staticList = new StaticListPanel(
-      this.doc,
-      new StaticListStore(staticStorage),
-      {
-        getJobId: () => this.currentJobId(),
-        getFrame: () => readCvatContext(this.reduxStore).frame,
-        getActiveClientID: () => this.getActiveNumericClientId(),
-        listFrame: () => readUnfilteredFrameStates(this.reduxStore),
-        activate: (clientID) => {
-          // Picking an anchor in the panel must not drop a Shift-selection made for "Thêm".
-          this.selection?.expectActive(clientID);
-          activateObject(clientID);
-        },
-        runAlign: async () => {
-          await multiRunner.run('static-align', [], this.getActiveNumericClientId());
-        },
-        selectAll: (ids) => {
-          const count = this.selection?.select(ids) ?? 0;
-          showMeowToast(
-            this.doc,
-            count
-              ? `Đã chọn ${count} vật của danh sách đang hiện ở frame này`
-              : 'Không có vật nào của danh sách đang hiện ở frame này (hoặc Chọn nhiều box đang tắt)',
-            count ? 'info' : 'error'
-          );
-        },
-        toast: (message, kind) => {
-          showMeowToast(this.doc, message, kind);
-        },
-      }
-    ));
-    // Alt+M: align the static list on the active anchor (same guards as Alt+P / Alt+[).
-    const onStaticHotkey = (event: KeyboardEvent): void => {
-      if (
-        event.code !== 'KeyM' ||
-        !event.altKey ||
-        event.shiftKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.repeat
-      )
-        return;
-      const target = event.target as Element | null;
-      if (target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]'))
-        return;
-      if (!staticList.get().length) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void multiRunner.run('static-align', [], this.getActiveNumericClientId());
-    };
-    this.win.addEventListener('keydown', onStaticHotkey, true);
     const multiRunner = new MultiObjectRunner({
-      staticList: { get: () => staticList.get(), set: (next) => staticList.set(next) },
       getStore: () => this.reduxStore,
       afterWrite: () => {
         this.invalidateSceneObjectCaches();
@@ -494,11 +423,19 @@ export class PageBridgeRuntimeHost {
         return boxes;
       },
       filterHistorySize: () => multiRunner.filterHistory.size,
-      staticListInfo: () => staticList.info(),
       runAction: async (id, ids) => {
         await multiRunner.run(id, ids, this.getActiveNumericClientId());
       },
-      activate: activateObject,
+      activate: (clientID) => {
+        this.reduxStore?.dispatch({
+          type: 'ACTIVATE_OBJECT',
+          payload: {
+            activatedStateID: clientID,
+            activatedElementID: null,
+            activatedAttributeID: null,
+          },
+        });
+      },
       toast: (message, kind) => {
         showMeowToast(this.doc, message, kind);
       },
@@ -954,9 +891,6 @@ export class PageBridgeRuntimeHost {
       this.trackGhosts = null;
       this.selection?.dispose();
       this.selection = null;
-      this.win.removeEventListener('keydown', onStaticHotkey, true);
-      staticList.dispose();
-      this.staticList = null;
       baseGuide.clear();
       this.win.removeEventListener('keydown', onToggleHotkey, true);
       qcMargin.dispose();
@@ -1247,14 +1181,6 @@ export class PageBridgeRuntimeHost {
       await sidebar?.refresh?.();
     }
     return result;
-  }
-
-  /** CVAT job id: the job instance's `id`, else the `/jobs/:id` URL segment. */
-  private currentJobId(): string | null {
-    const job = readCvatContext(this.reduxStore).job as { id?: unknown } | null;
-    if (typeof job?.id === 'number' && Number.isSafeInteger(job.id)) return String(job.id);
-    const match = /\/jobs\/(\d+)/.exec(this.win.location.pathname);
-    return match?.[1] ?? null;
   }
 
   private getActiveNumericClientId(): number | null {
@@ -1596,7 +1522,6 @@ export class PageBridgeRuntimeHost {
 
         this.trackGhosts?.contextChanged(nextFrame, nextActivatedId);
         this.selection?.contextChanged(nextFrame, nextActivatedId);
-        this.staticList?.contextChanged(nextFrame, nextActivatedId);
         this.hasReduxSnapshot = true;
         this.lastReduxFrame = nextFrame;
         this.lastReduxActivatedId = nextActivatedId;

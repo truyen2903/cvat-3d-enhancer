@@ -53,8 +53,6 @@ export interface CanvasSelectionHost {
   /** Every non-outside object of the current frame from data already in the browser, or null. */
   listUnfilteredFrameObjects: () => Promise<PickableBox[] | null>;
   filterHistorySize: () => number;
-  /** Size and member ids of the current job's static list (optional: feature not wired). */
-  staticListInfo?: () => { size: number; ids: ReadonlySet<number> };
   runAction: (id: MultiActionId, ids: number[]) => Promise<void>;
   activate: (clientID: number) => void;
   toast: (message: string, kind: MeowToastKind) => void;
@@ -162,20 +160,6 @@ export class CanvasSelectionController {
     if (this.selected.size === 0) return;
     if (this.host.getFrame() !== this.selectionFrame) this.clear();
     else this.reapplyHighlight();
-  }
-
-  /** The active object is about to change to `id` on purpose (Meow UI): keep the selection. */
-  public expectActive(id: number): void {
-    if (this.selected.size > 0) this.expectedActive = id;
-  }
-
-  /** Puts the given objects (drawn on this frame) into the selection; returns how many. */
-  public select(ids: readonly number[]): number {
-    if (!this.host.isEnabled()) return 0;
-    const drawn = this.host.getDrawnObjects();
-    const next = new Set(ids.filter((id) => !!drawn?.[id]));
-    this.setSelected(next);
-    return next.size;
   }
 
   public refreshEnabled(): void {
@@ -550,20 +534,6 @@ export class CanvasSelectionController {
       pair: resolvePair(ids, active) !== null,
       hasSource: active !== null,
       filterHistorySize: this.host.filterHistorySize(),
-      ...this.staticAvailability(ids, active),
-    };
-  }
-
-  private staticAvailability(
-    ids: readonly number[],
-    active: number | null
-  ): Pick<ActionAvailability, 'staticListSize' | 'activeInList' | 'selectedInList'> {
-    const info = this.host.staticListInfo?.();
-    if (!info) return {};
-    return {
-      staticListSize: info.size,
-      activeInList: active !== null && info.ids.has(active),
-      selectedInList: ids.filter((id) => id !== active && info.ids.has(id)).length,
     };
   }
 
@@ -584,10 +554,6 @@ export class CanvasSelectionController {
       'add-surroundings': 'Thêm xung quanh',
       'set-source': 'Đặt làm gốc',
       clear: 'Bỏ chọn',
-      'static-create': 'Tạo danh sách (frame này)',
-      'static-upsert': 'Thêm / cập nhật',
-      'static-remove': 'Bỏ khỏi danh sách',
-      'static-align': 'Căn theo mốc này',
     };
     return labels[id];
   }
@@ -721,7 +687,6 @@ export class CanvasSelectionController {
       ['Lọc', ['filter-only', 'filter-add', 'filter-restore']],
       ['Hiển thị', ['hide', 'show']],
       ['Theo gốc', ['pin-bottom', 'pin-bottom-forward', 'sync-size', 'sync-size-track']],
-      ['Đứng yên', ['static-create', 'static-upsert', 'static-remove', 'static-align']],
       ['Khác', ['add-surroundings', 'set-source', 'clear']],
     ];
     for (const [name, ids] of groups) {

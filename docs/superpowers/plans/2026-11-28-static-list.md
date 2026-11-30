@@ -1,5 +1,7 @@
 # Danh sách đứng yên — Implementation Plan
 
+> **Đã thay thế** bởi `2026-11-30-static-follow-design.md` / `2026-11-30-static-follow.md`; code của bản này đã bị gỡ.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Thay mục `place-by-anchor` bằng "danh sách đứng yên". Danh sách lưu theo job; người label tự thêm, thay, bỏ vật ở frame mình chọn. Ở frame bất kỳ, căn mọi vật trong danh sách theo một mốc. Phép xoay dùng ma trận nên đúng cả với box nghiêng.
