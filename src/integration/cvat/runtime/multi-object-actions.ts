@@ -18,6 +18,7 @@ import {
 } from './cvat-annotation-write';
 import type { MeowToastKind } from './meow-toast';
 import {
+  NEIGHBOR_FLIP_LIMIT,
   isMember,
   planGroupAdd,
   planGroupAlign,
@@ -28,6 +29,8 @@ import {
   type GroupError,
   type GroupMember,
 } from './static-group';
+import { wrapPi } from './static-anchor';
+import { CVAT_HISTORY_CAP } from './static-follow';
 import { STATIC_GROUP_MAX_MEMBERS } from './static-group-store';
 
 export type MultiActionId =
@@ -449,6 +452,9 @@ const GROUP_ERROR_SHORT: Record<GroupError, string> = {
   'anchor-mismatch': 'mốc không khớp label',
 };
 
+/** Any L/W/H change above this (m) makes a keyboard edit a resize, never a group move. */
+const SIZE_EPSILON_M = 1e-3;
+
 const degreesOf = (theta: number): number => Math.round((theta * 180) / Math.PI);
 
 function anchorBoxIn(
@@ -483,6 +489,9 @@ export class MultiObjectRunner {
 
   /** Incremented after every Meow write to CVAT annotations (follow mode ignores those changes). */
   public writeSerial = 0;
+
+  /** Settles when the running action finishes (used to queue keyboard group moves). */
+  private running: Promise<void> = Promise.resolve();
 
   public get isBusy(): boolean {
     return this.busy;
@@ -637,9 +646,18 @@ export class MultiObjectRunner {
   }
 
   /** Busy guard, Review gate and frame/job scope shared by every public action. Never throws. */
-  private async scoped<T>(isWrite: boolean, fallback: T, fn: () => Promise<T>): Promise<T> {
-    if (this.busy) return fallback;
+  private scoped<T>(isWrite: boolean, fallback: T, fn: () => Promise<T>): Promise<T> {
+    if (this.busy) return Promise.resolve(fallback);
     this.busy = true;
+    const task = this.scopedTask(isWrite, fallback, fn);
+    this.running = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  }
+
+  private async scopedTask<T>(isWrite: boolean, fallback: T, fn: () => Promise<T>): Promise<T> {
     try {
       const ctx = readCvatContext(this.host.getStore());
       if (isWrite && ctx.workspace === 'Review') {
@@ -1060,7 +1078,8 @@ export class MultiObjectRunner {
   private async runGroup(
     id: 'group-create' | 'group-add' | 'group-remove' | 'group-align',
     selection: readonly number[],
-    activeID: number | null
+    activeID: number | null,
+    follow = false
   ): Promise<boolean> {
     const loaded = await this.loadGroupFrame();
     if (!loaded) return false;
@@ -1150,13 +1169,18 @@ export class MultiObjectRunner {
       this.groupError(plan.error, activeID);
       return false;
     }
-    return this.commitGroupPlan(plan, activeID, 'Đã căn');
+    return follow
+      ? this.commitGroupPlan(plan, activeID, 'Đã kéo theo', [
+          'thao tác của bạn là thêm 1 bước Ctrl+Z',
+        ])
+      : this.commitGroupPlan(plan, activeID, 'Đã căn');
   }
 
   private async commitGroupPlan(
     plan: Exclude<GroupAlignResult, { error: GroupError }>,
     anchor: number,
-    verb: string
+    verb: string,
+    extraNotes: readonly string[] = []
   ): Promise<boolean> {
     const notes: string[] = [];
     if (plan.missing) notes.push(`${plan.missing} xe vắng / outside ở frame này`);
@@ -1170,6 +1194,7 @@ export class MultiObjectRunner {
     if (!summary) return false;
     if (plan.nearSquare)
       notes.push('mốc gần vuông: không phát hiện được lệch 90°, nên dùng mốc dài');
+    notes.push(...extraNotes);
     const errorText = plan.errorAt1Deg.toFixed(1).replace('.', ',');
     this.report(
       summary,
@@ -1182,20 +1207,32 @@ export class MultiObjectRunner {
 
   /**
    * Keyboard group move (cách C): the anchor's new box and the rest of the group are written in one
-   * `saveStates` transaction. When the follow plan is refused, only the anchor moves ('single').
-   * 'failed' means nothing was written and the caller should save the anchor its usual way.
+   * `saveStates` transaction, queued behind any running action. Results:
+   * - 'group': anchor + group written; 'single': follow refused, only the anchor moved (toast says why);
+   * - 'pass-through': not a group move (no group, not a member, or a resize) — save it the usual way;
+   * - 'blocked': nothing written on purpose (Review, frame changed) — do not save it another way.
    */
   public async runGroupMove(
     clientID: number,
     points: number[]
-  ): Promise<'group' | 'single' | 'failed'> {
-    return this.scoped(true, 'failed' as const, async () => {
+  ): Promise<'group' | 'single' | 'pass-through' | 'blocked'> {
+    for (let i = 0; this.busy && i < 50; i += 1) await this.running;
+    if (this.busy) return 'pass-through';
+    return this.scoped(true, 'blocked' as const, async () => {
+      if (!this.host.group) return 'pass-through';
       const loaded = await this.loadGroupFrame();
-      if (!loaded) return 'failed';
+      if (!loaded) return 'blocked';
       const anchor = loaded.byId.get(clientID);
-      if (!anchor || !loaded.members.some((m) => isMember(m, anchor))) return 'failed';
+      if (!anchor || !loaded.members.some((m) => isMember(m, anchor))) return 'pass-through';
+      const current = anchor.points;
+      if (!Array.isArray(current) || current.length < 9) return 'pass-through';
+      for (let i = 6; i < 9; i += 1)
+        if (Math.abs(current[i]! - points[i]!) > SIZE_EPSILON_M) return 'pass-through';
       const neighbors = await this.neighborAnchors(clientID);
-      if (!neighbors) return 'failed';
+      if (!neighbors) {
+        this.host.toast(ABORTED, 'error');
+        return 'blocked';
+      }
       const plan = planGroupAlign(
         loaded.members,
         anchor,
@@ -1205,9 +1242,9 @@ export class MultiObjectRunner {
         this.takeFlipOverride(clientID)
       );
       if (!('error' in plan))
-        return (await this.commitGroupPlan(plan, clientID, 'Đã kéo theo')) ? 'group' : 'failed';
+        return (await this.commitGroupPlan(plan, clientID, 'Đã kéo theo')) ? 'group' : 'blocked';
       const summary = await this.commit([{ state: anchor, points }], false);
-      if (!summary || summary.written === 0) return 'failed';
+      if (!summary || summary.written === 0) return 'blocked';
       if (plan.error === 'anchor-flip')
         this.flipOverride = {
           anchor: clientID,
@@ -1221,6 +1258,11 @@ export class MultiObjectRunner {
       );
       return 'single';
     });
+  }
+
+  /** Follow mode (cách A): align the group on the car the user just edited, one toast. */
+  public async runGroupFollow(anchor: number): Promise<boolean> {
+    return this.scoped(true, false, () => this.runGroup('group-align', [], anchor, true));
   }
 
   /** Frames in [startFrame, stopFrame] where the anchor is inside; null when unreadable. */
@@ -1237,8 +1279,9 @@ export class MultiObjectRunner {
 
   /**
    * "Mọi frame": aligns the group on every frame where the anchor is inside, using the anchor's box
-   * on that frame. Each frame is its own `saveStates` transaction (one Ctrl+Z per frame); frames
-   * whose anchor is refused (flip, size, label) are skipped and counted.
+   * on that frame. Frames are visited outward from the current one; a frame whose anchor rotation
+   * jumps more than NEIGHBOR_FLIP_LIMIT from the last accepted frame is skipped, so runs of flipped
+   * pre-labels are caught too. Each frame is its own `saveStates` transaction (one Ctrl+Z each).
    */
   public async runGroupAllFrames(anchor: number): Promise<boolean> {
     return this.scoped(true, false, async () => {
@@ -1248,43 +1291,64 @@ export class MultiObjectRunner {
       const members = store.get();
       const first = scope.job.startFrame ?? 0;
       const last = scope.job.stopFrame ?? scope.frame;
-      const read = async (f: number) =>
-        f < first || f > last ? null : readFrameStates(scope.job, f);
-      let prev: CvatObjectStateLike[] | null = await read(first - 1);
-      let cur: CvatObjectStateLike[] | null = await read(first);
+      const start = Math.min(Math.max(scope.frame, first), last);
+      const forward = Array.from({ length: last - start + 1 }, (_, i) => start + i);
+      const backward = Array.from({ length: start - first }, (_, i) => start - 1 - i);
       let frames = 0;
       let written = 0;
       let undoSteps = 0;
+      let startTheta: number | null = null;
+      let jobChanged = false;
       const skipped = new Map<GroupError, number>();
-      for (let f = first; f <= last; f += 1) {
-        const next = await read(f + 1);
-        const anchorState = cur?.find((s) => s.clientID === anchor && !s.outside);
-        if (cur && anchorState) {
+      const pass = async (order: readonly number[], initial: number | null): Promise<boolean> => {
+        let lastTheta = initial;
+        for (const f of order) {
+          const states = await readFrameStates(scope.job, f);
+          if (readCvatContext(this.host.getStore()).job !== scope.job) {
+            jobChanged = true;
+            return false;
+          }
+          const anchorState = states?.find((s) => s.clientID === anchor && !s.outside);
+          if (!states || !anchorState) continue;
           frames += 1;
           if (frames > MAX_MULTI_FRAME_WRITES) {
             this.host.toast(`Quá ${MAX_MULTI_FRAME_WRITES} frame; dừng ở frame ${f}`, 'error');
-            break;
+            return false;
           }
-          const remapped = remapMembers(members, cur).members;
-          const neighbors = [anchorBoxIn(prev, anchor), anchorBoxIn(next, anchor)].filter(
-            (b): b is number[] => !!b
+          const plan = planGroupAlign(
+            remapMembers(members, states).members,
+            anchorState,
+            null,
+            states,
+            [],
+            true
           );
-          const plan = planGroupAlign(remapped, anchorState, null, cur, neighbors, false);
           if ('error' in plan) {
             skipped.set(plan.error, (skipped.get(plan.error) ?? 0) + 1);
-          } else if (plan.writes.length) {
-            const summary = await writeStatesAtFrame(plan.writes, f, {
-              job: scope.job,
-              lastFrame: last,
-              pinNeighbors: false,
-            });
-            written += summary.written > 0 ? 1 : 0;
-            undoSteps += summary.undoSteps;
+            continue;
           }
+          if (
+            lastTheta !== null &&
+            Math.abs(wrapPi(plan.theta - lastTheta)) > NEIGHBOR_FLIP_LIMIT
+          ) {
+            skipped.set('anchor-flip', (skipped.get('anchor-flip') ?? 0) + 1);
+            continue;
+          }
+          lastTheta = plan.theta;
+          if (f === start) startTheta = plan.theta;
+          if (!plan.writes.length) continue;
+          const summary = await writeStatesAtFrame(plan.writes, f, {
+            job: scope.job,
+            lastFrame: last,
+            pinNeighbors: false,
+          });
+          written += summary.written > 0 ? 1 : 0;
+          undoSteps += summary.undoSteps;
         }
-        prev = cur;
-        cur = next;
-      }
+        return true;
+      };
+      if (await pass(forward, null)) await pass(backward, startTheta);
+
       if (written > 0) {
         this.writeSerial += 1;
         if (this.isCurrent()) {
@@ -1297,9 +1361,15 @@ export class MultiObjectRunner {
         }
         this.host.afterWrite();
       }
+      if (jobChanged) {
+        this.host.toast(`Đã đổi job; dừng căn mọi frame sau ${written} frame`, 'error');
+        return written > 0;
+      }
       const skippedCount = [...skipped.values()].reduce((a, b) => a + b, 0);
       const notes = [...skipped].map(([error, n]) => `bỏ ${n} frame: ${GROUP_ERROR_SHORT[error]}`);
       if (undoSteps > 1) notes.push(`hoàn tác cần Ctrl+Z ${undoSteps} lần`);
+      if (undoSteps > CVAT_HISTORY_CAP)
+        notes.push(`CVAT chỉ hoàn tác được ${CVAT_HISTORY_CAP} bước gần nhất`);
       this.host.toast(
         `Đã căn nhóm trên ${written} frame theo mốc #${anchor}` +
           (notes.length ? ` (${notes.join('; ')})` : ''),

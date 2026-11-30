@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CvatObjectStateLike } from '../../src/integration/cvat/runtime/pre-render-enhancer';
 import {
   FollowWatcher,
+  trackUndoRedo,
   type FollowSnapshot,
 } from '../../src/integration/cvat/runtime/static-follow';
 
@@ -109,5 +110,85 @@ describe('FollowWatcher', () => {
     expect(w.observe(snap({ members: new Set(), undo: 9, states }))).toBeNull();
     expect(spy).not.toHaveBeenCalled();
     expect(forEach).not.toHaveBeenCalled();
+  });
+});
+
+describe('FollowWatcher with tracked undo / redo', () => {
+  const tracked = (over: Partial<FollowSnapshot> = {}) => snap({ undoRedoSerial: 0, ...over });
+
+  it('keeps following at the 32-entry history cap', () => {
+    const w = new FollowWatcher();
+    w.observe(tracked({ undo: 32 }));
+    expect(w.observe(tracked({ undo: 32, states: [st(1, box(0.5)), st(2, box(10))] }))).toEqual({
+      kind: 'follow',
+      anchor: 1,
+    });
+  });
+
+  it('never follows a change made by undo or redo', () => {
+    const w = new FollowWatcher();
+    w.observe(tracked({ undo: 32 }));
+    const moved = [st(1, box(0.5)), st(2, box(10))];
+    expect(w.observe(tracked({ undo: 31, redo: 1, undoRedoSerial: 1, states: moved }))).toBeNull();
+    expect(
+      w.observe(
+        tracked({ undo: 32, redo: 0, undoRedoSerial: 2, states: [st(1, box(0)), st(2, box(10))] })
+      )
+    ).toBeNull();
+  });
+
+  it('follows the first drag after two Ctrl+Z', () => {
+    const w = new FollowWatcher();
+    w.observe(tracked({ undo: 30, redo: 2, undoRedoSerial: 2 }));
+    expect(
+      w.observe(
+        tracked({ undo: 31, redo: 0, undoRedoSerial: 2, states: [st(1, box(0.5)), st(2, box(10))] })
+      )
+    ).toEqual({ kind: 'follow', anchor: 1 });
+  });
+
+  it('treats any size change as a resize, even within 10 %', () => {
+    const w = new FollowWatcher();
+    w.observe(tracked());
+    expect(
+      w.observe(tracked({ undo: 4, states: [st(1, box(0.1, 4.05)), st(2, box(10))] }))
+    ).toEqual({ kind: 'resized', id: 1 });
+  });
+});
+
+describe('FollowWatcher without undo / redo tracking (history fallback)', () => {
+  it('follows redo n → 0 with n ≥ 2 and a new entry at the cap, not redo 1 → 0', () => {
+    const w = new FollowWatcher();
+    const moved = (x: number) => [st(1, box(x)), st(2, box(10))];
+    w.observe(snap({ undo: 30, redo: 2 }));
+    expect(w.observe(snap({ undo: 31, redo: 0, states: moved(0.5) }))).toEqual({
+      kind: 'follow',
+      anchor: 1,
+    });
+    w.observe(snap({ undo: 32, redo: 0, states: moved(0.5) }));
+    expect(w.observe(snap({ undo: 32, redo: 0, states: moved(0.9) }))).toEqual({
+      kind: 'follow',
+      anchor: 1,
+    });
+    w.observe(snap({ undo: 31, redo: 1, states: moved(0.5) }));
+    expect(w.observe(snap({ undo: 32, redo: 0, states: moved(0.9) }))).toBeNull();
+  });
+});
+
+describe('trackUndoRedo', () => {
+  it('wraps the job actions once and counts every undo / redo call', async () => {
+    const undo = vi.fn(async () => 'u');
+    const redo = vi.fn(async () => 'r');
+    const job = { actions: { undo, redo } };
+    const calls: string[] = [];
+    expect(trackUndoRedo(job, () => calls.push('x'))).toBe(true);
+    // already wrapped: no double wrapping, the latest callback wins
+    expect(trackUndoRedo(job, () => calls.push('y'))).toBe(true);
+    await expect(job.actions.undo()).resolves.toBe('u');
+    await job.actions.redo();
+    expect(calls).toEqual(['y', 'y']);
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(trackUndoRedo(null, () => undefined)).toBe(false);
+    expect(trackUndoRedo({ actions: Object.freeze({ undo, redo }) }, () => undefined)).toBe(false);
   });
 });

@@ -118,10 +118,11 @@ Cho các vật **đứng yên** giữ nguyên khoảng cách, độ cao và hư�
 1. **Ràng buộc nhóm** — ở frame thấy rõ dàn xe nhất: chỉnh chuẩn vị trí, hướng, độ nghiêng từng xe; click một xe, Shift+kéo khung chọn cả dãy, chuột phải → **Nhóm đứng yên → Ràng buộc nhóm (frame này)**.
 2. **Thêm vào nhóm** — xe nào frame đó bị che: sang frame thấy rõ nó, click một xe đã có trong nhóm (chỉnh đúng ở frame này), Shift+click xe cần thêm → **Thêm vào nhóm**.
 3. **Chọn mốc** — click xe tin cậy nhất, hoặc nút **⊙** trên bảng.
-4. **Căn** — trên bảng chọn **Phạm vi: Frame này** (hoặc **Alt+M**) hay **Mọi frame** (hỏi xác nhận số frame; mỗi frame một Ctrl+Z; dùng box của mốc ở từng frame, nên hãy chọn mốc có pre-label bám tốt nhất).
+4. **Căn** — trên bảng chọn **Phạm vi: Frame này** (hoặc **Alt+M**) hay **Mọi frame** (hỏi xác nhận số frame; mỗi frame một Ctrl+Z và CVAT chỉ hoàn tác được 32 bước gần nhất; dùng box của mốc ở từng frame, nên hãy chọn mốc có pre-label bám tốt nhất; frame nào mốc quay > 90° so với frame đã nhận trước đó thì bị bỏ qua).
 5. **🔗 Kéo theo** (mặc định tắt) — bật trên bảng thì:
    - kéo / xoay / nhập số cho **một** xe trong nhóm: sau khi CVAT lưu, cả nhóm đi theo xe đó. Hoàn tác cần **Ctrl+Z 2 lần** (thao tác của bạn + phần kéo theo); Ctrl+Z / redo không làm nhóm tự kéo lại;
-   - **WASD/QE** trong Top/Side/Front trên một xe của nhóm: dịch / xoay **cả nhóm**, **một** lần Ctrl+Z.
+   - **WASD/QE** trong Top/Side/Front trên một xe của nhóm: dịch / xoay **cả nhóm**, **một** lần Ctrl+Z (bấm liên tục được: các bước được xếp hàng, không mất bước);
+   - **đổi kích thước** một xe không bao giờ kéo nhóm theo.
 
 Meow từ chối khi kích thước mốc lệch > 10% so với lúc ràng buộc, hoặc mốc lệch > 90° so với chính nó ở frame kề (có thể bị lật; chạy lại trong 10 giây để vẫn thực hiện). Phép xoay dùng ma trận (đúng cả với box nghiêng); nhóm nhớ xe theo ID server nên tải lại trang vẫn đúng xe, và không bao giờ ghi vào xe khác label. Sai số tăng theo khoảng cách tới mốc (toast báo mức lệch nếu yaw mốc sai 1°). Chỉ hỗ trợ **track**.
 

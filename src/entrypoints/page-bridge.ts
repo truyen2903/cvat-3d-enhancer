@@ -67,7 +67,7 @@ import type { ProjectionCamera } from '../integration/cvat/runtime/canvas-pickin
 import { MultiObjectRunner } from '../integration/cvat/runtime/multi-object-actions';
 import { StaticGroupStore } from '../integration/cvat/runtime/static-group-store';
 import { StaticGroupPanel } from '../integration/cvat/runtime/static-group-panel';
-import { FollowWatcher } from '../integration/cvat/runtime/static-follow';
+import { FollowWatcher, trackUndoRedo } from '../integration/cvat/runtime/static-follow';
 import {
   readCvatContext,
   readUnfilteredFrameStates,
@@ -257,6 +257,13 @@ export class PageBridgeRuntimeHost {
   private groupRunner: MultiObjectRunner | null = null;
   private readonly followWatcher = new FollowWatcher();
   private lastGroupWriteSerial = 0;
+  /** Writes made by the bridge itself (sidebar tools, keyboard editor), ignored by follow mode. */
+  private bridgeWriteSerial = 0;
+  private lastBridgeWriteSerial = 0;
+  /** CVAT undo / redo calls counted through the job wrapper. */
+  private undoRedoCalls = 0;
+  /** Latest keyboard group move not yet visible in Redux: the next nudge starts from it. */
+  private pendingGroupMove: { clientID: number; points: number[] } | null = null;
   private baseGuide: CuboidBaseGuide | null = null;
   private cachedInstance: CvatCanvas3dLike | null = null;
   private domSyncRafId: number | null = null;
@@ -573,7 +580,13 @@ export class PageBridgeRuntimeHost {
           };
         },
         getMaximizedView: () => null,
-        getActivePoints: () => this.getActiveCuboidPoints(),
+        getActivePoints: () => {
+          const pending = this.pendingGroupMove;
+          const active = this.getActiveCuboidPoints();
+          return pending && active?.clientID === pending.clientID
+            ? { clientID: pending.clientID, points: [...pending.points] }
+            : active;
+        },
         getViewCamera: (view) => this.getOrthoViewCamera(view),
         previewPoints: (clientID, points) => this.previewCuboidPoints(clientID, points),
         commitPoints: (clientID, points) => {
@@ -581,9 +594,17 @@ export class PageBridgeRuntimeHost {
           const runner = this.groupRunner;
           if (group?.followEnabled() && runner && group.info().ids.has(clientID)) {
             // Cách C: WASD/QE on a grouped car moves the whole group in one undo step.
-            void runner.runGroupMove(clientID, points).then((result) => {
-              if (result === 'failed') void this.commitCuboidPoints(clientID, points);
-            });
+            const pending = (this.pendingGroupMove = { clientID, points: [...points] });
+            void runner
+              .runGroupMove(clientID, points)
+              .then(async (result) => {
+                // Only a non-group edit (not a member, a resize) is saved the usual way; a blocked
+                // move (Review, frame changed) must not be written behind the user's back.
+                if (result === 'pass-through') await this.commitCuboidPoints(clientID, points);
+              })
+              .finally(() => {
+                if (this.pendingGroupMove === pending) this.pendingGroupMove = null;
+              });
             return;
           }
           void this.commitCuboidPoints(clientID, points);
@@ -1291,31 +1312,31 @@ export class PageBridgeRuntimeHost {
       return;
     }
     const h = (history ?? {}) as { undo?: unknown; redo?: unknown };
+    const tracked = trackUndoRedo(readCvatContext(this.reduxStore).job, () => {
+      this.undoRedoCalls += 1;
+    });
     const event = this.followWatcher.observe({
       frame: typeof frame === 'number' ? frame : null,
       jobId: this.currentJobId(),
       states: Array.isArray(states) ? (states as CvatObjectStateLike[]) : [],
       undo: Array.isArray(h.undo) ? h.undo.length : 0,
       redo: Array.isArray(h.redo) ? h.redo.length : 0,
+      undoRedoSerial: tracked ? this.undoRedoCalls : null,
       members: group.info().ids,
       enabled: true,
       // Redux updates are batched per animation frame, so Meow's own write may land after `busy`
       // already cleared; any change that comes with a new write serial is Meow's.
-      busy: runner.isBusy || runner.writeSerial !== this.lastGroupWriteSerial,
+      busy:
+        runner.isBusy ||
+        runner.writeSerial !== this.lastGroupWriteSerial ||
+        this.bridgeWriteSerial !== this.lastBridgeWriteSerial,
     });
     this.lastGroupWriteSerial = runner.writeSerial;
+    this.lastBridgeWriteSerial = this.bridgeWriteSerial;
     if (event?.kind === 'resized') {
       showMeowToast(this.doc, `Đã đổi kích thước #${event.id}; không kéo theo nhóm`, 'info');
     } else if (event?.kind === 'follow') {
-      const anchor = event.anchor;
-      void runner.run('group-align', [], anchor).then((ok) => {
-        if (ok)
-          showMeowToast(
-            this.doc,
-            `Đã kéo theo nhóm theo #${anchor}. Ctrl+Z 2 lần để hoàn tác cả thao tác của bạn.`,
-            'info'
-          );
-      });
+      void runner.runGroupFollow(event.anchor);
     }
   }
 
@@ -1349,6 +1370,7 @@ export class PageBridgeRuntimeHost {
 
   /** Re-sync cvat-ui's Redux states + undo history after an extension-side write. */
   private async syncReduxAfterWrite(): Promise<void> {
+    this.bridgeWriteSerial += 1;
     const ctx = readCvatContext(this.reduxStore);
     await refreshCvatAnnotations(this.reduxStore, { frame: ctx.frame, job: ctx.job }, 'update');
   }
@@ -1521,6 +1543,7 @@ export class PageBridgeRuntimeHost {
 
   /** Persists cuboid points through CVAT (same path as the existing dimension tools). */
   private async commitCuboidPoints(clientID: number, points: number[]): Promise<void> {
+    this.bridgeWriteSerial += 1;
     const active = this.resolveActiveCuboid(true);
     const state =
       active?.clientID === clientID

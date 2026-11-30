@@ -1073,10 +1073,81 @@ describe('static group actions', () => {
     review(w);
     expect(await w.runner.run('group-create', [6], 4)).toBe(true);
     expect(await w.runner.run('group-align', [], 4)).toBe(false);
-    expect(await w.runner.runGroupMove(4, [...A])).toBe('failed');
+    expect(await w.runner.runGroupMove(4, [...A])).toBe('blocked');
     expect(await w.runner.runGroupAllFrames(4)).toBe(false);
     expect(await w.runner.run('group-remove', [6], 4)).toBe(true);
     expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('queues a group move behind a running action instead of falling back', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    const moved = [...w.b.snapshot(8).points.slice(0, 9)];
+    moved[0] = moved[0]! + 1;
+    const [aligned, move] = await Promise.all([
+      w.runner.run('group-align', [], 4),
+      w.runner.runGroupMove(4, moved),
+    ]);
+    expect(aligned).toBe(true);
+    expect(move).toBe('group');
+    expect(w.b.snapshot(8).points[0]).toBeCloseTo(moved[0]!);
+  });
+
+  it('a resize through the keyboard editor never moves the group', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    const resized = [...w.b.snapshot(8).points.slice(0, 9)];
+    resized[6] = resized[6]! + 0.2;
+    resized[0] = resized[0]! + 0.1;
+    expect(await w.runner.runGroupMove(4, resized)).toBe('pass-through');
+    expect(w.job.annotations.saveStates).not.toHaveBeenCalled();
+  });
+
+  it('follow writes with one toast that mentions the extra Ctrl+Z', async () => {
+    const w = groupWorld();
+    await w.runner.run('group-create', [6], 4);
+    w.frame.value = 8;
+    w.toast.mockClear();
+    expect(await w.runner.runGroupFollow(4)).toBe(true);
+    expect(w.toast).toHaveBeenCalledTimes(1);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('Đã kéo theo'), 'success');
+    expect(w.toast.mock.calls[0]![0]).toContain('Ctrl+Z');
+  });
+
+  it('all frames skips runs of flipped anchors by walking from the current frame', async () => {
+    const w = groupWorld();
+    Object.assign(w.job, { startFrame: 1, stopFrame: 6 });
+    const T = (f: number): SceneTransform => ({ theta: 0.2 * f, tx: f, ty: 0, tz: 0 });
+    w.b.shapes = {};
+    for (let f = 1; f <= 6; f += 1) w.b.shapes[f] = shapeish(at(T(f), A), {});
+    for (const f of [3, 4]) w.b.shapes[f]!.points = flip(w.b.shapes[f]!.points);
+    w.a.shapes = { 1: shapeish(at(T(1), P), {}), 6: shapeish([0, 0, 0, 0, 0, 0, 3, 1, 1], {}) };
+    w.frame.value = 1;
+    await w.runner.run('group-create', [6], 4);
+    expect(await w.runner.runGroupAllFrames(4)).toBe(true);
+    for (const f of [2, 5, 6])
+      at(T(f), P).forEach((v, i) => expect(w.a.snapshot(f).points[i]).toBeCloseTo(v));
+    expect(3 in w.a.shapes).toBe(false);
+    expect(4 in w.a.shapes).toBe(false);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('bỏ 2 frame'), 'error');
+  });
+
+  it('all frames stops when the job changes during the run', async () => {
+    const w = groupWorld();
+    Object.assign(w.job, { startFrame: 1, stopFrame: 5 });
+    w.frame.value = 2;
+    await w.runner.run('group-create', [6], 4);
+    const jobRecord = (w.root.annotation as { job: Record<string, unknown> }).job;
+    const original = w.job.annotations.get.getMockImplementation()!;
+    w.job.annotations.get.mockImplementation(async (f: number) => {
+      if (f === 3) jobRecord.instance = { ...w.job };
+      return original(f);
+    });
+    await w.runner.runGroupAllFrames(4);
+    expect(w.toast).toHaveBeenLastCalledWith(expect.stringContaining('Đã đổi job'), 'error');
+    expect(w.job.annotations.saveStates!.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('counts its own writes so follow mode can ignore them', async () => {

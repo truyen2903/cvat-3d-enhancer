@@ -234,11 +234,16 @@ Robustness rules: gestures start only when `annotation.canvas.activeControl` is 
   `meow.staticGroup.v1.<jobId>` (index `meow.staticGroup.v1.index`, 300 members, 20 jobs),
   validated on read; keys of the removed static lists (`meow.staticList.v1.*`) are purged on start.
   Aligning applies `c' = Rz(θ)c + t`, `R' = Rz(θ)·R` from the anchor and writes through
-  `saveStates`. Follow mode reads Redux `annotation.annotations.history.undo/redo` lengths: only an
-  undo growth with an empty redo stack (before and after) counts as a new user edit, so undo / redo
-  never re-trigger it; Meow's own writes are recognised by `MultiObjectRunner.writeSerial`. Keyboard
+  `saveStates`. Follow mode wraps the job's `actions.undo/redo` (like the `annotations.put` wrapper)
+  and ignores box changes that come with an undo / redo call; cvat-core caps its history at 32
+  entries (`MAX_HISTORY_LENGTH`), so Redux `annotation.annotations.history` lengths are only a
+  fallback when the wrapper cannot be installed. Meow's own writes are recognised by
+  `MultiObjectRunner.writeSerial` and a bridge write counter (sidebar tools, keyboard editor); any
+  L/W/H change is a resize and never followed. Keyboard
   group moves intercept the ortho editor's `commitPoints` and write anchor + group in one
-  transaction. "Mọi frame" writes each frame as its own transaction (`pinNeighbors: false`). Alt+M is
+  transaction, queued behind a running action. "Mọi frame" visits frames outward from the current
+  one, skips frames whose anchor rotation jumps > 90° from the last accepted frame, stops on a job
+  change, and writes each frame as its own transaction (`pinNeighbors: false`). Alt+M is
   captured only while a group exists; a clash with CVAT shortcuts has not been verified against a
   live build.
 

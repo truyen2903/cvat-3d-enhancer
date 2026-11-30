@@ -8,6 +8,7 @@ import type { MeowToastKind } from './meow-toast';
 import { decorateMeowSurface, ensureMeowStyle } from './meow-ui';
 import type { CvatObjectStateLike } from './pre-render-enhancer';
 import { remapMembers, type GroupMember } from './static-group';
+import { CVAT_HISTORY_CAP } from './static-follow';
 import type { StaticGroupStore } from './static-group-store';
 
 export interface StaticGroupPanelHost {
@@ -312,7 +313,10 @@ export class StaticGroupPanel {
     row.setAttribute('role', 'alert');
     const text = this.doc.createElement('span');
     if (c.kind === 'all') {
-      text.textContent = `Căn ${c.frames} frame? Hoàn tác cần tối đa ${c.frames} lần Ctrl+Z.`;
+      text.textContent =
+        c.frames > CVAT_HISTORY_CAP
+          ? `Căn ${c.frames} frame? Mỗi frame một bước, nhưng CVAT chỉ hoàn tác được ${CVAT_HISTORY_CAP} bước gần nhất: các frame còn lại không Ctrl+Z được.`
+          : `Căn ${c.frames} frame? Hoàn tác cần tối đa ${c.frames} lần Ctrl+Z.`;
       row.append(
         text,
         this.button(`Căn ${c.frames} frame`, `Xác nhận căn ${c.frames} frame`, () => {

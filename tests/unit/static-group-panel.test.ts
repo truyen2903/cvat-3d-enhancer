@@ -121,6 +121,16 @@ describe('StaticGroupPanel', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
+  it('warns that CVAT can only undo the last 32 frames', async () => {
+    const { panel } = setup();
+    panel.contextChanged(5, 1);
+    panel.set([member(1), member(2)]);
+    button('Phạm vi: Mọi frame')!.click();
+    button('Căn theo mốc')!.click();
+    await flush();
+    expect(root()!.textContent).toContain('chỉ hoàn tác được 32');
+  });
+
   it('disables align without a grouped anchor and handles row buttons', () => {
     const { panel, host, store, state } = setup();
     panel.contextChanged(5, 1);
