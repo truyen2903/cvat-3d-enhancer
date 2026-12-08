@@ -57,7 +57,7 @@ button tooltip rather than producing an unhandled promise rejection.
 
 ## 5. Side / Front cuboid base guide
 
-A solid red 1 px horizontal guide extends the selected cuboid's lowest projected slice
+A solid blue 1 px horizontal guide extends the selected cuboid's lowest projected slice
 across Side and Front viewports, including their normal unexpanded panels. It projects
 the actual view mesh using its world transform and the renderer camera matrices, so
 view-specific transforms and live edits do not leave a gap between the box and guide.

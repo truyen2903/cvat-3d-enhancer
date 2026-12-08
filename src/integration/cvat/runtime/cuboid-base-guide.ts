@@ -414,7 +414,7 @@ export class CuboidBaseGuide {
       svg.setAttribute('aria-hidden', 'true');
       svg.setAttribute('preserveAspectRatio', 'none');
       const path = this.doc.createElementNS('http://www.w3.org/2000/svg', 'line');
-      path.setAttribute('stroke', '#ef4444');
+      path.setAttribute('stroke', '#3b82f6');
       path.setAttribute('stroke-width', '1');
       path.setAttribute('vector-effect', 'non-scaling-stroke');
       svg.appendChild(path);

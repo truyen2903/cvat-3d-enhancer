@@ -168,7 +168,7 @@ describe('cuboid lowest slice guide', () => {
     guide.update(canvas, camera, points);
     const svg = document.querySelector<SVGSVGElement>('.cvat-3d-enhancer-base-guide')!;
     expect(getComputedStyle(svg).pointerEvents).toBe('none');
-    expect(svg.lastElementChild!.getAttribute('stroke')).toBe('#ef4444');
+    expect(svg.lastElementChild!.getAttribute('stroke')).toBe('#3b82f6');
     expect(svg.lastElementChild!.hasAttribute('stroke-dasharray')).toBe(false);
     expect(svg.style.left).toBe('20px');
     expect(svg.style.width).toBe('217px');
