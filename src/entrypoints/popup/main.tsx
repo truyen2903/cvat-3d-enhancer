@@ -4,6 +4,7 @@ import { ConfigurationManager } from '../../application/config';
 import {
   addAuthorizedOrigin,
   loadAuthorizedOrigins,
+  originToHostMatchPattern,
   removeAuthorizedOrigin,
 } from '../../infrastructure/browser';
 import { DEFAULT_AUTHORIZED_ORIGINS } from '../../shared/constants';
@@ -43,47 +44,77 @@ export const PopupApp: React.FC = () => {
 
   const authorizeAndInjectOrigin = async (rawOriginInput: string) => {
     let normalizedOrigin: string;
+    let hostMatchPattern: string;
     try {
       const parsed = new URL(rawOriginInput.trim());
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
         setStatusMessage('Only http:// or https:// URLs are supported.');
         return;
       }
+      if (parsed.username || parsed.password) {
+        setStatusMessage('Embedded credentials in URLs are not supported.');
+        return;
+      }
       normalizedOrigin = parsed.origin;
+      hostMatchPattern = originToHostMatchPattern(normalizedOrigin);
     } catch {
       setStatusMessage('Invalid URL format. Example: https://your-cvat-domain.com');
       return;
     }
 
     try {
-      // 1. Trigger permission request synchronously inside user click gesture
+      const targetTabId = activeTabOrigin === normalizedOrigin ? activeTabId : undefined;
+
+      // 1. Trigger permission request synchronously inside user click gesture using a port-free
+      // host match pattern (Firefox MatchPattern rejects or fails to match patterns with ports).
       const permPromise =
         typeof chrome !== 'undefined' && chrome.permissions?.request
-          ? chrome.permissions.request({ origins: [`${normalizedOrigin}/*`] }).catch(() => false)
+          ? Promise.resolve(chrome.permissions.request({ origins: [hostMatchPattern] })).catch(
+              () => false
+            )
           : Promise.resolve(true);
 
-      // 2. Immediately persist in local storage (never in source code) and notify background worker
+      // 2. Notify background synchronously BEFORE any await — Firefox closes extension popups as
+      // soon as the permission prompt opens, which can cut off async popup storage writes.
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        try {
+          void Promise.resolve(
+            chrome.runtime.sendMessage({
+              type: 'ACTIVATE_ON_TAB',
+              tabId: targetTabId,
+              origin: normalizedOrigin,
+            })
+          ).catch(() => undefined);
+        } catch {
+          // Ignore if background event page is restarting
+        }
+      }
+
+      // 3. Immediately persist in local storage (never in source code) for environments where
+      // the popup remains open (e.g. Chrome) or no background script is active.
       const updated = await addAuthorizedOrigin(normalizedOrigin);
       setAuthorizedOrigins(updated);
 
-      const targetTabId = activeTabOrigin === normalizedOrigin ? activeTabId : undefined;
-
-      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        chrome.runtime.sendMessage({
-          type: 'ACTIVATE_ON_TAB',
-          tabId: targetTabId,
-          origin: normalizedOrigin,
-        });
+      const granted = await permPromise;
+      if (!granted) {
+        setStatusMessage(
+          `Saved ${normalizedOrigin}, but browser site permission was not granted. Click again and Allow.`
+        );
+        return;
       }
 
-      await permPromise;
-
       if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        chrome.runtime.sendMessage({
-          type: 'ACTIVATE_ON_TAB',
-          tabId: targetTabId,
-          origin: normalizedOrigin,
-        });
+        try {
+          void Promise.resolve(
+            chrome.runtime.sendMessage({
+              type: 'ACTIVATE_ON_TAB',
+              tabId: targetTabId,
+              origin: normalizedOrigin,
+            })
+          ).catch(() => undefined);
+        } catch {
+          // Ignore if background event page is restarting
+        }
       }
 
       setCustomUrlInput('');
@@ -108,7 +139,13 @@ export const PopupApp: React.FC = () => {
   return (
     <div style={{ padding: '14px', fontFamily: 'Inter, system-ui, sans-serif', fontSize: '12px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-        <img src={chrome.runtime.getURL('assets/meow-48.png')} alt="Meow" width={36} height={36} style={{ objectFit: 'contain', borderRadius: '6px' }} />
+        <img
+          src={chrome.runtime.getURL('assets/meow-48.png')}
+          alt="Meow"
+          width={36}
+          height={36}
+          style={{ objectFit: 'contain', borderRadius: '6px' }}
+        />
         <strong style={{ fontSize: '14px' }}>Meow</strong>
       </div>
 
@@ -125,7 +162,10 @@ export const PopupApp: React.FC = () => {
           ADD PRIVATE CVAT DOMAIN / LINK
         </div>
 
-        <form onSubmit={handleAddSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <form
+          onSubmit={handleAddSubmit}
+          style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+        >
           <input
             type="text"
             placeholder="https://your-private-cvat-domain.com"

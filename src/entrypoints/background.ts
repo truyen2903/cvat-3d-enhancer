@@ -1,6 +1,9 @@
 import { rootLogger } from '../core/logger';
 import {
+  addAuthorizedOrigin,
   configureTrustedSessionStorageAccess,
+  getManifestContentScriptFiles,
+  injectIntoTabIfNeeded,
   syncDynamicContentScripts,
 } from '../infrastructure/browser';
 import { handleBackgroundMessage } from '../infrastructure/messaging';
@@ -11,8 +14,9 @@ void configureTrustedSessionStorageAccess();
 void syncDynamicContentScripts();
 
 if (typeof chrome !== 'undefined' && chrome.permissions?.onAdded) {
-  chrome.permissions.onAdded.addListener(() => {
-    void syncDynamicContentScripts();
+  chrome.permissions.onAdded.addListener((permissions) => {
+    const addedOrigins = Array.isArray(permissions?.origins) ? permissions.origins : [];
+    void syncDynamicContentScripts(undefined, { extraOpenTabMatches: addedOrigins });
   });
 }
 
@@ -47,27 +51,24 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     ) {
       // Only trusted extension pages (e.g. popup, where sender.tab is undefined) may trigger script injection
       if (sender.tab !== undefined) {
-        sendResponse({ ok: false, error: 'ACTIVATE_ON_TAB requires a trusted extension page context' });
+        sendResponse({
+          ok: false,
+          error: 'ACTIVATE_ON_TAB requires a trusted extension page context',
+        });
         return false;
       }
       const msg = message as { tabId?: number; origin?: string };
       void (async () => {
         try {
-          await syncDynamicContentScripts();
-          if (
-            typeof msg.tabId === 'number' &&
-            Number.isInteger(msg.tabId) &&
-            msg.tabId >= 0 &&
-            chrome.scripting &&
-            chrome.runtime?.getManifest
-          ) {
-            const manifest = chrome.runtime.getManifest();
-            const files = manifest.content_scripts?.[0]?.js ?? [];
+          if (typeof msg.origin === 'string' && msg.origin.trim().length > 0) {
+            await addAuthorizedOrigin(msg.origin);
+          } else {
+            await syncDynamicContentScripts();
+          }
+          if (typeof msg.tabId === 'number' && Number.isInteger(msg.tabId) && msg.tabId >= 0) {
+            const files = getManifestContentScriptFiles();
             if (files.length > 0) {
-              await chrome.scripting.executeScript({
-                target: { tabId: msg.tabId },
-                files,
-              });
+              await injectIntoTabIfNeeded(msg.tabId, files);
             }
           }
           sendResponse({ ok: true });
