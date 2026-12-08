@@ -112,4 +112,33 @@ describe('mouse side buttons for CVAT frames', () => {
     expect(clickSide(target, 3).down.defaultPrevented).toBe(false);
     expect(previous).toHaveBeenCalledTimes(2);
   });
+
+  it('releases a button after pointerup or pointercancel when compat mouse events are suppressed (Firefox)', () => {
+    vi.useFakeTimers();
+    const { target, previous, next } = fixture();
+    const uninstall = installMouseFrameNavigation(document, window, () => true);
+    try {
+      // Firefox suppresses mousedown/mouseup/auxclick when pointerdown calls preventDefault().
+      const down1 = dispatch(target, 'pointerdown', 3);
+      const up1 = dispatch(target, 'pointerup', 3);
+      expect(down1.defaultPrevented).toBe(true);
+      expect(up1.defaultPrevented).toBe(true);
+      vi.runAllTimers();
+
+      const down2 = dispatch(target, 'pointerdown', 3);
+      const up2 = dispatch(target, 'pointerup', 3);
+      expect(down2.defaultPrevented).toBe(true);
+      expect(up2.defaultPrevented).toBe(true);
+      expect(previous).toHaveBeenCalledTimes(2);
+
+      // pointercancel should also release immediately
+      dispatch(target, 'pointerdown', 4);
+      dispatch(target, 'pointercancel', 4);
+      dispatch(target, 'pointerdown', 4);
+      dispatch(target, 'pointerup', 4);
+      expect(next).toHaveBeenCalledTimes(2);
+    } finally {
+      uninstall();
+    }
+  });
 });

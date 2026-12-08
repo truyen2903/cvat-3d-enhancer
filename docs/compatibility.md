@@ -149,6 +149,11 @@ only applies on a 3D job page while the option is enabled. Missing or disabled c
 text inputs and modal dialogs retain the original browser behavior. Browser events do not
 identify the physical mouse, so any device sending these buttons has the same mapping.
 Device configuration software may remap or consume the buttons before Chrome sees them.
+On Firefox, `pointerup` and `pointercancel` also release the active button when `pointerdown`
+suppresses compatibility mouse events; however, if Firefox consumes physical Mouse 4/5 buttons
+at the native browser layer before dispatching DOM events (Mozilla Bug 1933746), web extensions
+cannot intercept them directly and users must map those mouse buttons to CVAT's frame keys
+(`D` / `F`) in mouse utility software for Firefox.
 
 ## 13. Native frame loading and filter refresh
 

@@ -23,27 +23,37 @@ export function installMouseFrameNavigation(
       return null;
     return element;
   };
+  const releaseNow = (button: 3 | 4): void => {
+    pressed.delete(button);
+    const timer = releaseTimers.get(button);
+    if (timer !== undefined) win.clearTimeout(timer);
+    releaseTimers.delete(button);
+  };
+  const scheduleRelease = (button: 3 | 4): void => {
+    if (releaseTimers.has(button)) return;
+    releaseTimers.set(
+      button,
+      win.setTimeout(() => {
+        pressed.delete(button);
+        releaseTimers.delete(button);
+      }, 0)
+    );
+  };
   const handle = (event: MouseEvent): void => {
     if (event.button !== 3 && event.button !== 4) return;
     const button = event.button;
     const ending =
-      event.type === 'pointerup' || event.type === 'mouseup' || event.type === 'auxclick';
+      event.type === 'pointerup' ||
+      event.type === 'pointercancel' ||
+      event.type === 'mouseup' ||
+      event.type === 'auxclick';
     if (pressed.has(button)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (event.type === 'auxclick') {
-        pressed.delete(button);
-        const timer = releaseTimers.get(button);
-        if (timer !== undefined) win.clearTimeout(timer);
-        releaseTimers.delete(button);
-      } else if (event.type === 'mouseup' && !releaseTimers.has(button)) {
-        releaseTimers.set(
-          button,
-          win.setTimeout(() => {
-            pressed.delete(button);
-            releaseTimers.delete(button);
-          }, 0)
-        );
+      if (event.type === 'auxclick' || event.type === 'pointercancel') {
+        releaseNow(button);
+      } else if (event.type === 'pointerup' || event.type === 'mouseup') {
+        scheduleRelease(button);
       }
       return;
     }
@@ -73,7 +83,14 @@ export function installMouseFrameNavigation(
     for (const timer of releaseTimers.values()) win.clearTimeout(timer);
     releaseTimers.clear();
   };
-  const types = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick'] as const;
+  const types = [
+    'pointerdown',
+    'pointerup',
+    'pointercancel',
+    'mousedown',
+    'mouseup',
+    'auxclick',
+  ] as const;
   for (const type of types) win.addEventListener(type, handle, true);
   win.addEventListener('blur', clear);
   return () => {
