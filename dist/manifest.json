@@ -41,7 +41,7 @@
   "content_scripts": [
     {
       "js": [
-        "assets/content.ts-loader-DHNH7TjO.js"
+        "assets/content.ts-loader-3bbYo5XP.js"
       ],
       "matches": [
         "https://*.cvat.ai/*",
@@ -68,13 +68,12 @@
         "http://*/*"
       ],
       "resources": [
-        "assets/index-GTXaoV7i.js",
-        "assets/index-BuBfJJVI.js",
+        "assets/index-BbcnSU8x.js",
+        "assets/index-DOKr21Kp.js",
         "assets/schemas-njzct5Su.js",
         "assets/index-D5_ZH5vf.js",
-        "assets/origin-validator--cNPonwa.js",
         "assets/ortho-cuboid-editor-XPcRADm3.js",
-        "assets/content.ts-CdnfxMVp.js"
+        "assets/content.ts-DACD0De2.js"
       ],
       "use_dynamic_url": false
     }
