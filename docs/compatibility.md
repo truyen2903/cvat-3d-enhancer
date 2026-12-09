@@ -150,10 +150,16 @@ text inputs and modal dialogs retain the original browser behavior. Browser even
 identify the physical mouse, so any device sending these buttons has the same mapping.
 Device configuration software may remap or consume the buttons before Chrome sees them.
 On Firefox, `pointerup` and `pointercancel` also release the active button when `pointerdown`
-suppresses compatibility mouse events; however, if Firefox consumes physical Mouse 4/5 buttons
-at the native browser layer before dispatching DOM events (Mozilla Bug 1933746), web extensions
-cannot intercept them directly and users must map those mouse buttons to CVAT's frame keys
-(`D` / `F`) in mouse utility software for Firefox.
+suppresses compatibility mouse events. Firefox may also turn physical Mouse 4/5 into history
+navigation at the native layer, before or regardless of DOM events (Mozilla Bug 1933746). For
+that case Meow arms a history trap on Firefox while a 3D job is open and the option is enabled:
+the job entry becomes a back slot, followed by a center entry and a forward slot with the same
+URL. A native Back/Forward lands on a slot; a capture `popstate` listener hides it from CVAT's
+router, clicks the previous/next control (once, even if the DOM handler already saw the press)
+and returns to the center entry. Trade-off: on a Firefox 3D job page the toolbar Back/Forward
+and keyboard history shortcuts also step frames instead of leaving the job; leave through CVAT's
+own navigation or turn the option off. Leaving the job page disarms the trap, and pressing Back
+later may need one extra press to pass the leftover job entries.
 
 ## 13. Native frame loading and filter refresh
 

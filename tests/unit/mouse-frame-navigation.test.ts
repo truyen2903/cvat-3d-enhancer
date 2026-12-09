@@ -142,3 +142,69 @@ describe('mouse side buttons for CVAT frames', () => {
     }
   });
 });
+
+describe('Firefox history trap for mouse side buttons', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('turns a native Back / Forward on the job page into one frame step and stays on the job', async () => {
+    const { previous, next } = fixture();
+    const router = vi.fn();
+    window.addEventListener('popstate', router);
+    const uninstall = installMouseFrameNavigation(document, window, () => true, {
+      historyTrap: true,
+    });
+    try {
+      await settle();
+      router.mockClear();
+      const length = window.history.length;
+      window.history.back();
+      await settle();
+      await settle();
+      expect(previous).toHaveBeenCalledOnce();
+      expect(window.location.pathname).toBe('/tasks/1/jobs/2');
+      window.history.forward();
+      await settle();
+      await settle();
+      expect(next).toHaveBeenCalledOnce();
+      expect(router).not.toHaveBeenCalled();
+      expect(window.history.length).toBe(length);
+    } finally {
+      uninstall();
+      window.removeEventListener('popstate', router);
+    }
+  });
+
+  it('does not step twice when the DOM handler already handled the same press', async () => {
+    const { target, previous } = fixture();
+    const uninstall = installMouseFrameNavigation(document, window, () => true, {
+      historyTrap: true,
+    });
+    try {
+      await settle();
+      clickSide(target, 3);
+      window.history.back();
+      await settle();
+      await settle();
+      expect(previous).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('does not arm outside 3D jobs or when disabled', async () => {
+    fixture();
+    window.history.replaceState({}, '', '/tasks/1');
+    const length = window.history.length;
+    const uninstall = installMouseFrameNavigation(document, window, () => true, {
+      historyTrap: true,
+    });
+    const off = installMouseFrameNavigation(document, window, () => false, { historyTrap: true });
+    try {
+      await settle();
+      expect(window.history.length).toBe(length);
+    } finally {
+      uninstall();
+      off();
+    }
+  });
+});
