@@ -153,13 +153,16 @@ On Firefox, `pointerup` and `pointercancel` also release the active button when 
 suppresses compatibility mouse events. Firefox may also turn physical Mouse 4/5 into history
 navigation at the native layer, before or regardless of DOM events (Mozilla Bug 1933746). For
 that case Meow arms a history trap on Firefox while a 3D job is open and the option is enabled:
-the job entry becomes a back slot, followed by a center entry and a forward slot with the same
-URL. A native Back/Forward lands on a slot; a capture `popstate` listener hides it from CVAT's
-router, clicks the previous/next control (once, even if the DOM handler already saw the press)
-and returns to the center entry. Trade-off: on a Firefox 3D job page the toolbar Back/Forward
-and keyboard history shortcuts also step frames instead of leaving the job; leave through CVAT's
-own navigation or turn the option off. Leaving the job page disarms the trap, and pressing Back
-later may need one extra press to pass the leftover job entries.
+the job entry and 10 entries on each side of a center entry share the job URL, each tagged with
+its index. A capture `popstate` listener hides every landing from CVAT's router and clicks the
+previous/next control once per index moved, so fast bursts are counted exactly (presses the DOM
+handler already performed are not repeated); after 400 ms without presses it returns to the
+center entry. If a burst still runs past the trap within 1.5 s of a press, Meow walks back into
+the job without the router seeing it, and `beforeunload` asks before the document is left.
+Trade-off: on a Firefox 3D job page the toolbar Back/Forward and keyboard history shortcuts also
+step frames instead of leaving the job; leave through CVAT's own navigation or turn the option
+off. Leaving the job page disarms the trap, and pressing Back later may need extra presses to
+pass the leftover job entries.
 
 ## 13. Native frame loading and filter refresh
 

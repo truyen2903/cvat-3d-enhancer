@@ -208,3 +208,95 @@ describe('Firefox history trap for mouse side buttons', () => {
     }
   });
 });
+
+describe('Firefox history trap under fast presses', () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Delays the trap's own history moves so user presses arrive before it recenters. */
+  const slowTrapMoves = () => {
+    const h = window.history;
+    const forward = h.forward.bind(h),
+      back = h.back.bind(h),
+      go = h.go.bind(h);
+    const spies = [
+      vi.spyOn(h, 'forward').mockImplementation(() => void setTimeout(forward, 60)),
+      vi.spyOn(h, 'back').mockImplementation(() => void setTimeout(back, 60)),
+      vi.spyOn(h, 'go').mockImplementation((d) => void setTimeout(() => go(d), 60)),
+    ];
+    return { back, forward, restore: () => spies.forEach((spy) => spy.mockRestore()) };
+  };
+  const jobAfterTasks = () => {
+    const nav = fixture();
+    window.history.replaceState({}, '', '/tasks/1');
+    window.history.pushState({}, '', '/tasks/1/jobs/2');
+    return nav;
+  };
+
+  for (const presses of [2, 3, 12])
+    it(`counts ${presses} Back presses in a burst and never leaves the job`, async () => {
+      const { previous } = jobAfterTasks();
+      const uninstall = installMouseFrameNavigation(document, window, () => true, {
+        historyTrap: true,
+      });
+      try {
+        await wait(30);
+        const user = slowTrapMoves();
+        for (let i = 0; i < presses; i += 1) {
+          user.back();
+          await wait(10);
+        }
+        await wait(400);
+        user.restore();
+        await wait(600);
+        expect(window.location.pathname).toBe('/tasks/1/jobs/2');
+        expect(previous).toHaveBeenCalledTimes(presses);
+      } finally {
+        uninstall();
+      }
+    });
+
+  it('counts mixed Back / Forward presses and returns to the center entry', async () => {
+    const { previous, next } = jobAfterTasks();
+    const uninstall = installMouseFrameNavigation(document, window, () => true, {
+      historyTrap: true,
+    });
+    try {
+      await wait(30);
+      const user = slowTrapMoves();
+      for (const move of [user.back, user.back, user.forward, user.forward, user.forward]) {
+        move();
+        await wait(10);
+      }
+      user.restore();
+      await wait(800);
+      expect(previous).toHaveBeenCalledTimes(2);
+      expect(next).toHaveBeenCalledTimes(3);
+      window.history.back();
+      await wait(100);
+      expect(previous).toHaveBeenCalledTimes(3);
+      expect(window.location.pathname).toBe('/tasks/1/jobs/2');
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('asks before unloading only right after a side-button step', async () => {
+    jobAfterTasks();
+    const uninstall = installMouseFrameNavigation(document, window, () => true, {
+      historyTrap: true,
+    });
+    const unload = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      await wait(30);
+      expect(unload()).toBe(false);
+      window.history.back();
+      await wait(100);
+      expect(unload()).toBe(true);
+    } finally {
+      uninstall();
+    }
+  });
+});
