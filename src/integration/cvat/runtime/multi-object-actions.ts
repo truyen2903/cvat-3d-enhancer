@@ -44,6 +44,7 @@ export type MultiActionId =
   | 'show'
   | 'pin-bottom'
   | 'pin-bottom-forward'
+  | FitActionId
   | 'sync-size'
   | 'sync-size-track'
   | 'add-surroundings'
@@ -53,6 +54,20 @@ export type MultiActionId =
   | 'group-add'
   | 'group-remove'
   | 'group-align';
+
+export type FitActionId =
+  | 'fit-side'
+  | 'fit-front'
+  | 'fit-all'
+  | 'fit-side-forward'
+  | 'fit-front-forward'
+  | 'fit-all-forward';
+
+/** Rotation axis and frame range of a ground-fit action, or null for any other action. */
+export function fitActionOf(id: MultiActionId): { axis: FitAxis; forward: boolean } | null {
+  const match = /^fit-(side|front|all)(-forward)?$/.exec(id);
+  return match ? { axis: match[1] as FitAxis, forward: !!match[2] } : null;
+}
 
 export interface MultiActionDef {
   readonly id: MultiActionId;
@@ -73,6 +88,36 @@ export const MULTI_ACTIONS: readonly MultiActionDef[] = [
   {
     id: 'pin-bottom-forward',
     label: 'Ghim đáy theo gốc (frame này → cuối track)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-side',
+    label: 'Fit đáy nghiêng + góc xoay Side (ry) theo gốc (frame này)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-side-forward',
+    label: 'Fit đáy nghiêng + góc xoay Side (ry) theo gốc (frame này → cuối track)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-front',
+    label: 'Fit đáy nghiêng + góc xoay Front (rx) theo gốc (frame này)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-front-forward',
+    label: 'Fit đáy nghiêng + góc xoay Front (rx) theo gốc (frame này → cuối track)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-all',
+    label: 'Fit đáy nghiêng + mọi góc xoay (rx, ry, rz) theo gốc (frame này)',
+    scope: 'cluster',
+  },
+  {
+    id: 'fit-all-forward',
+    label: 'Fit đáy nghiêng + mọi góc xoay (rx, ry, rz) theo gốc (frame này → cuối track)',
     scope: 'cluster',
   },
   { id: 'sync-size', label: 'Đồng bộ kích thước theo gốc (frame này)', scope: 'cluster' },
@@ -213,6 +258,28 @@ export function planBottomAlign(
   return { writes, attributesBlocked: false, skipped };
 }
 
+/** Each other box takes the source's rotation on `axis` and stands on its tilted bottom plane. */
+export function planBottomFit(
+  source: CvatObjectStateLike,
+  others: readonly CvatObjectStateLike[],
+  axis: FitAxis
+): PlanResult {
+  const ps = validPoints(source);
+  if (!ps) return { writes: [], attributesBlocked: false, skipped: others.length };
+  const writes: StateWrite[] = [];
+  let skipped = 0;
+  for (const other of others) {
+    const p = validPoints(other);
+    const next = p ? fitBottomPoints(p, ps, axis) : null;
+    if (!next) {
+      skipped += 1;
+      continue;
+    }
+    writes.push({ state: other, points: next });
+  }
+  return { writes, attributesBlocked: false, skipped };
+}
+
 /** Same-label boxes take the source's L/W/H and keep their own bottom plane. */
 export function planSizeSync(
   source: CvatObjectStateLike,
@@ -240,6 +307,12 @@ export function planSizeSync(
 
 /* ---------------------------------------------------------------- multi-frame planning */
 
+const FIT_AXIS_NAMES: Readonly<Record<FitAxis, string>> = {
+  side: 'Side',
+  front: 'Front',
+  all: 'mọi trục',
+};
+
 /** Upper bound on frames one multi-frame action may touch (each frame is one native undo step). */
 export const MAX_MULTI_FRAME_WRITES = 2000;
 
@@ -266,6 +339,51 @@ export function pinBottomPoints(
   if (target.length < 9 || source.length < 9) return null;
   const next = [...target];
   next[2] = source[2]! - source[8]! / 2 + target[8]! / 2;
+  return next;
+}
+
+/**
+ * Which source rotations a ground fit copies. CVAT's Side view shows rotation about Y (ry), the
+ * Front view rotation about X (rx); `all` also copies the yaw (rz).
+ */
+export type FitAxis = 'side' | 'front' | 'all';
+
+/** Box "up" axis for Euler angles in three.js' default XYZ order: (Rx·Ry·Rz)·ẑ. */
+function upAxis(rx: number, ry: number): [number, number, number] {
+  return [Math.sin(ry), -Math.sin(rx) * Math.cos(ry), Math.cos(rx) * Math.cos(ry)];
+}
+
+/**
+ * Target box at one frame taking the source's rotation on `axis` and standing on the source's
+ * (possibly tilted) bottom plane: the target keeps x, y and its own L/W/H, and z is chosen so the
+ * target's bottom-face center lies on that plane at the target's x, y. Null when the plane is
+ * (nearly) vertical, where no z puts the target on it.
+ */
+export function fitBottomPoints(
+  target: readonly number[],
+  source: readonly number[],
+  axis: FitAxis
+): number[] | null {
+  if (target.length < 9 || source.length < 9) return null;
+  if (!target.slice(0, 9).every(Number.isFinite) || !source.slice(0, 9).every(Number.isFinite))
+    return null;
+  const next = [...target];
+  if (axis === 'front' || axis === 'all') next[3] = source[3]!;
+  if (axis === 'side' || axis === 'all') next[4] = source[4]!;
+  if (axis === 'all') next[5] = source[5]!;
+  const n = upAxis(source[3]!, source[4]!);
+  if (Math.abs(n[2]) < 1e-6) return null;
+  const halfSource = source[8]! / 2;
+  const base = [
+    source[0]! - n[0] * halfSource,
+    source[1]! - n[1] * halfSource,
+    source[2]! - n[2] * halfSource,
+  ];
+  const u = upAxis(next[3]!, next[4]!);
+  const halfTarget = next[8]! / 2;
+  const nDotBase = n[0] * base[0]! + n[1] * base[1]! + n[2] * base[2]!;
+  const nDotUp = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
+  next[2] = (nDotBase + halfTarget * nDotUp - n[0] * next[0]! - n[1] * next[1]!) / n[2];
   return next;
 }
 
@@ -407,6 +525,7 @@ export function availableActions(ctx: ActionAvailability): MultiActionDef[] {
     if (
       def.id === 'pin-bottom' ||
       def.id === 'pin-bottom-forward' ||
+      fitActionOf(def.id) !== null ||
       def.id === 'sync-size' ||
       def.id === 'sync-size-track'
     )
@@ -698,6 +817,9 @@ export class MultiObjectRunner {
         return this.runHidden(id === 'hide', selection);
       case 'pin-bottom':
       case 'sync-size':
+      case 'fit-side':
+      case 'fit-front':
+      case 'fit-all':
         return this.runCluster(id, selection, activeID);
       case 'group-create':
       case 'group-add':
@@ -706,6 +828,9 @@ export class MultiObjectRunner {
         return this.runGroup(id, selection, activeID);
       case 'pin-bottom-forward':
       case 'sync-size-track':
+      case 'fit-side-forward':
+      case 'fit-front-forward':
+      case 'fit-all-forward':
         return this.runClusterFrames(id, selection, activeID);
       default:
         return false;
@@ -764,7 +889,7 @@ export class MultiObjectRunner {
   }
 
   private async runCluster(
-    id: 'pin-bottom' | 'sync-size',
+    id: 'pin-bottom' | 'sync-size' | 'fit-side' | 'fit-front' | 'fit-all',
     selection: readonly number[],
     activeID: number | null
   ): Promise<boolean> {
@@ -785,8 +910,12 @@ export class MultiObjectRunner {
       return false;
     }
     const targets = others.map((x) => states.get(x)).filter((s): s is CvatObjectStateLike => !!s);
-    const plan =
-      id === 'pin-bottom' ? planBottomAlign(source, targets) : planSizeSync(source, targets);
+    const fit = fitActionOf(id);
+    const plan = fit
+      ? planBottomFit(source, targets, fit.axis)
+      : id === 'pin-bottom'
+        ? planBottomAlign(source, targets)
+        : planSizeSync(source, targets);
     if (!plan.writes.length) {
       this.host.toast(
         plan.skipped ? `Không có object phù hợp (bỏ qua ${plan.skipped})` : 'Chưa chọn object đích',
@@ -799,12 +928,12 @@ export class MultiObjectRunner {
     const notes: string[] = [];
     if (plan.skipped)
       notes.push(
-        `bỏ qua ${plan.skipped} ${id === 'sync-size' ? 'object khác label' : 'object lỗi'}`
+        `bỏ qua ${plan.skipped} ${id === 'sync-size' ? 'object khác label' : fit ? 'object lỗi hoặc đáy gốc dựng đứng' : 'object lỗi'}`
       );
     if (missing) notes.push(`${missing} object không có trên frame`);
     this.report(
       summary,
-      `${id === 'pin-bottom' ? 'Đã ghim đáy' : 'Đã đồng bộ kích thước'} ${summary.written} object`,
+      `${fit ? `Đã fit đáy (${FIT_AXIS_NAMES[fit.axis]})` : id === 'pin-bottom' ? 'Đã ghim đáy' : 'Đã đồng bộ kích thước'} ${summary.written} object`,
       notes
     );
     return summary.written > 0;
@@ -821,7 +950,12 @@ export class MultiObjectRunner {
    *   f-1 is pinned first when interpolated so earlier frames do not move.
    */
   private async runClusterFrames(
-    id: 'pin-bottom-forward' | 'sync-size-track',
+    id:
+      | 'pin-bottom-forward'
+      | 'sync-size-track'
+      | 'fit-side-forward'
+      | 'fit-front-forward'
+      | 'fit-all-forward',
     selection: readonly number[],
     activeID: number | null
   ): Promise<boolean> {
@@ -851,6 +985,7 @@ export class MultiObjectRunner {
       }
     };
     const sourceKeyframes = keyframesOf(source) ?? [];
+    const fit = fitActionOf(id);
     const size: [number, number, number] = [sourcePoints[6]!, sourcePoints[7]!, sourcePoints[8]!];
 
     // frame -> clientIDs to write there, plus f-1 pins for the forward pin
@@ -920,6 +1055,7 @@ export class MultiObjectRunner {
     };
     const touched = new Set<number>();
     let sourceMissing = 0;
+    let unfit = 0;
     const writeFrame = async (frame: number, writes: StateWrite[]): Promise<void> => {
       if (!writes.length) return;
       const summary = await writeStatesAtFrame(writes, frame, {
@@ -973,7 +1109,10 @@ export class MultiObjectRunner {
             sourceMissing += 1;
             continue;
           }
-          next = pinBottomPoints(target.points, sourceAt.points);
+          next = fit
+            ? fitBottomPoints(target.points, sourceAt.points, fit.axis)
+            : pinBottomPoints(target.points, sourceAt.points);
+          if (!next) unfit += 1;
         }
         if (next) writes.push({ state: target, points: next });
       }
@@ -996,11 +1135,12 @@ export class MultiObjectRunner {
     if (onlyThisFrame)
       notes.push(`${onlyThisFrame} track không đọc được keyframe nên chỉ sửa frame này`);
     if (sourceMissing) notes.push(`${sourceMissing} lần gốc outside nên giữ nguyên`);
+    if (unfit) notes.push(`${unfit} lần đáy gốc dựng đứng nên giữ nguyên`);
     if (total.undoSteps > 1)
       notes.push(`hoàn tác cần Ctrl+Z ${total.undoSteps} lần (mỗi frame một bước)`);
     this.report(
       total,
-      `${id === 'pin-bottom-forward' ? 'Đã ghim đáy' : 'Đã đồng bộ kích thước'} ${touched.size} object trên ${frames.length} frame`,
+      `${fit ? `Đã fit đáy (${FIT_AXIS_NAMES[fit.axis]})` : id === 'pin-bottom-forward' ? 'Đã ghim đáy' : 'Đã đồng bộ kích thước'} ${touched.size} object trên ${frames.length} frame`,
       notes
     );
     return total.written > 0;

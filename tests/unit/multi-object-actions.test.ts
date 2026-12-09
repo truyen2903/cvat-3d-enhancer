@@ -6,10 +6,13 @@ import {
   availableActions,
   composeAddFilter,
   composeOnlyFilter,
+  fitActionOf,
+  fitBottomPoints,
   forwardPinFrames,
   objectIdLogic,
   pinBottomPoints,
   planBottomAlign,
+  planBottomFit,
   planSizeSync,
   planSourceSync,
   planSwap,
@@ -184,6 +187,88 @@ describe('multi-frame planners', () => {
   });
 });
 
+/** Rotation matrix of three.js Euler XYZ (Rx·Ry·Rz), applied to a local vector. */
+function rotate(p: readonly number[], v: readonly [number, number, number]): number[] {
+  const [a, b, c] = [p[3]!, p[4]!, p[5]!];
+  const rz = [
+    v[0] * Math.cos(c) - v[1] * Math.sin(c),
+    v[0] * Math.sin(c) + v[1] * Math.cos(c),
+    v[2],
+  ];
+  const ry = [
+    rz[0]! * Math.cos(b) + rz[2]! * Math.sin(b),
+    rz[1]!,
+    -rz[0]! * Math.sin(b) + rz[2]! * Math.cos(b),
+  ];
+  return [
+    ry[0]!,
+    ry[1]! * Math.cos(a) - ry[2]! * Math.sin(a),
+    ry[1]! * Math.sin(a) + ry[2]! * Math.cos(a),
+  ];
+}
+
+/** Signed distance of the box's bottom-face center from the source's bottom plane. */
+function distanceToBottomPlane(box: readonly number[], source: readonly number[]): number {
+  const n = rotate(source, [0, 0, 1]);
+  const down = (q: readonly number[]) => {
+    const d = rotate(q, [0, 0, -q[8]! / 2]);
+    return [q[0]! + d[0]!, q[1]! + d[1]!, q[2]! + d[2]!];
+  };
+  const b = down(source);
+  const t = down(box);
+  return n[0]! * (t[0]! - b[0]!) + n[1]! * (t[1]! - b[1]!) + n[2]! * (t[2]! - b[2]!);
+}
+
+describe('ground fit with rotation', () => {
+  const source = [0, 0, 1, 0.1, -0.15, 0.7, 4, 2, 1.6];
+  const target = [5, -3, 9, 0, 0, 0.2, 3, 1.5, 1.2];
+
+  it('copies ry for side, rx for front, every angle for all, and keeps x, y, L, W, H', () => {
+    const side = fitBottomPoints(target, source, 'side')!;
+    expect(side.slice(3, 6)).toEqual([0, -0.15, 0.2]);
+    const front = fitBottomPoints(target, source, 'front')!;
+    expect(front.slice(3, 6)).toEqual([0.1, 0, 0.2]);
+    const all = fitBottomPoints(target, source, 'all')!;
+    expect(all.slice(3, 6)).toEqual([0.1, -0.15, 0.7]);
+    for (const fitted of [side, front, all]) {
+      expect(fitted.slice(0, 2)).toEqual([5, -3]);
+      expect(fitted.slice(6, 9)).toEqual([3, 1.5, 1.2]);
+    }
+  });
+
+  it('stands the target bottom center on the tilted source bottom plane', () => {
+    for (const axis of ['side', 'front', 'all'] as const) {
+      const fitted = fitBottomPoints(target, source, axis)!;
+      expect(distanceToBottomPlane(fitted, source)).toBeCloseTo(0, 9);
+    }
+  });
+
+  it('matches the flat pin when the source is level', () => {
+    const level = [9, 9, 3, 0, 0, 1.2, 1, 1, 1];
+    const fitted = fitBottomPoints([1, 2, 0, 0, 0, 0, 4, 2, 2], level, 'all')!;
+    expect(fitted[2]).toBeCloseTo(pinBottomPoints([1, 2, 0, 0, 0, 0, 4, 2, 2], level)![2]!);
+    expect(fitted[5]).toBe(1.2);
+  });
+
+  it('refuses a vertical source bottom and invalid boxes', () => {
+    expect(fitBottomPoints(target, [0, 0, 0, Math.PI / 2, 0, 0, 1, 1, 1], 'side')).toBeNull();
+    expect(fitBottomPoints([1, 2], source, 'all')).toBeNull();
+  });
+
+  it('plans every target and counts unfit ones as skipped', () => {
+    const state = (points: number[]) => ({ clientID: 1, points }) as CvatObjectStateLike;
+    const plan = planBottomFit(state(source), [state(target), state([1, 2])], 'front');
+    expect(plan.writes).toHaveLength(1);
+    expect(plan.skipped).toBe(1);
+  });
+
+  it('maps action ids to axis and range', () => {
+    expect(fitActionOf('fit-side')).toEqual({ axis: 'side', forward: false });
+    expect(fitActionOf('fit-all-forward')).toEqual({ axis: 'all', forward: true });
+    expect(fitActionOf('pin-bottom')).toBeNull();
+  });
+});
+
 describe('availability and pair resolution', () => {
   it('pairs the active source with exactly one other selected object', () => {
     expect(resolvePair([2], 1)).toEqual({ source: 1, first: 1, second: 2 });
@@ -200,8 +285,15 @@ describe('availability and pair resolution', () => {
     expect(ids(base)).not.toContain('pin-bottom');
     expect(ids(base)).not.toContain('filter-restore');
     expect(ids({ ...base, hasSource: true, filterHistorySize: 1 })).toEqual(
-      expect.arrayContaining(['pin-bottom', 'sync-size', 'filter-restore'])
+      expect.arrayContaining([
+        'pin-bottom',
+        'sync-size',
+        'filter-restore',
+        'fit-side',
+        'fit-all-forward',
+      ])
     );
+    expect(ids(base)).not.toContain('fit-front');
     expect(ids({ ...base, selectionSize: 1, pair: true, hasSource: true })).toContain(
       'swap-geometry'
     );
@@ -722,6 +814,16 @@ describe('one-step undo for multi-object actions (saveStates transaction)', () =
     await w.nativeStep('undo');
     expect(w.s3.snapshot(5).points[2]).toBe(5);
     expect(w.t2.snapshot(5).points[2]).toBe(0);
+  });
+
+  it('fit-all over several objects is one undo step', async () => {
+    const w = createWorld();
+    await w.load();
+    const { runner } = makeRunner(w.store);
+    expect(await runner.run('fit-all', [1, 2, 3], 1)).toBe(true);
+    expect(w.history.undoStack).toHaveLength(1);
+    await w.nativeStep('undo');
+    expect(w.s3.snapshot(5).points[2]).toBe(5);
   });
 
   it('hide / show are a single step too and refuse locked objects', async () => {

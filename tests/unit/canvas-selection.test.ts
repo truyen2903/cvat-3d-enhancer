@@ -257,7 +257,15 @@ describe('CanvasSelectionController', () => {
     const menu = document.querySelector('[role="menu"]')!;
     expect(
       [...menu.querySelectorAll('[role="group"]')].map((group) => group.getAttribute('aria-label'))
-    ).toEqual(['Cặp', 'Lọc', 'Hiển thị', 'Theo gốc', 'Nhóm đứng yên', 'Khác']);
+    ).toEqual([
+      'Cặp',
+      'Lọc',
+      'Hiển thị',
+      'Theo gốc',
+      'Fit đất + xoay theo gốc',
+      'Nhóm đứng yên',
+      'Khác',
+    ]);
     expect(menu.querySelector('[data-action="filter-restore"]')).toBeNull();
     expect(menu.querySelector('[data-action="swap-attributes"]')?.getAttribute('title')).toContain(
       'attribute'
