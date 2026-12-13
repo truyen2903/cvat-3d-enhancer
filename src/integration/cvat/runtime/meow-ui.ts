@@ -168,6 +168,7 @@ export function ensureMeowStyle(doc: Document): void {
 }
 .meow-menu,
 .meow-picker,
+.meow-object-panel,
 .meow-selection-menu {
   position: fixed;
   z-index: 2147483100;
@@ -183,6 +184,55 @@ export function ensureMeowStyle(doc: Document): void {
 }
 .meow-menu {
   min-width: 220px;
+}
+.meow-object-panel {
+  width: 304px;
+  padding: 6px 8px 8px;
+  font-size: 12px;
+}
+.meow-object-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.meow-object-panel-title {
+  font-weight: 600;
+}
+.meow-object-panel-section {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--meow-border);
+}
+.meow-object-panel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 0;
+}
+.meow-object-panel-caption {
+  min-width: 84px;
+  opacity: 0.75;
+}
+.meow-object-panel-button {
+  padding: 0 6px;
+  height: 24px;
+}
+.meow-object-panel-button.meow-object-panel-on {
+  color: var(--meow-blue);
+  border-color: var(--meow-blue);
+}
+.meow-object-panel-select,
+.meow-object-panel-input {
+  font: inherit;
+  color: inherit;
+  background: var(--meow-bg);
+  border: 1px solid var(--meow-border);
+  border-radius: 4px;
+  height: 24px;
+  max-width: 150px;
 }
 .meow-sidebar-item,
 .meow-selection-menu-item {

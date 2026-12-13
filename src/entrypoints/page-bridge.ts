@@ -63,6 +63,9 @@ import {
   type FollowViewLike,
 } from '../integration/cvat/runtime/camera-follow';
 import { CanvasSelectionController } from '../integration/cvat/runtime/canvas-selection';
+import { ActiveObjectPanel } from '../integration/cvat/runtime/active-object-panel';
+import { createActiveObjectPanelHost } from '../integration/cvat/runtime/active-object-panel-host';
+import type { MeowToastHandle } from '../integration/cvat/runtime/meow-toast';
 import type { ProjectionCamera } from '../integration/cvat/runtime/canvas-picking';
 import { MultiObjectRunner } from '../integration/cvat/runtime/multi-object-actions';
 import { StaticGroupStore } from '../integration/cvat/runtime/static-group-store';
@@ -253,6 +256,7 @@ export class PageBridgeRuntimeHost {
   );
   private trackGhosts: TrackGhostOverlay | null = null;
   private selection: CanvasSelectionController | null = null;
+  private objectPanel: ActiveObjectPanel | null = null;
   private staticGroup: StaticGroupPanel | null = null;
   private groupRunner: MultiObjectRunner | null = null;
   private readonly followWatcher = new FollowWatcher();
@@ -487,6 +491,33 @@ export class PageBridgeRuntimeHost {
         showMeowToast(this.doc, message, kind);
       },
     }));
+    let panelToast: MeowToastHandle | null = null;
+    this.objectPanel = new ActiveObjectPanel(
+      this.doc,
+      this.win,
+      createActiveObjectPanelHost(this.doc, {
+        isEnabled: () =>
+          this.preRenderEnhancer.getOptionsReadonly().enableCanvasMultiSelect ?? true,
+        isIdle: () => {
+          const control = readCvatContext(this.reduxStore).activeControl;
+          return control === null || control.toLowerCase() === 'cursor';
+        },
+        getActiveClientID: () => this.getActiveNumericClientId(),
+        syncDimension: (clientID, key, wholeTrack, yawRange) =>
+          this.handleSyncObjectDimension(clientID, key, wholeTrack, yawRange),
+        afterWrite: () => this.syncReduxAfterWrite(),
+        // One toast per action: the "đang …" loading toast turns into its result.
+        toast: (message, kind) => {
+          if (panelToast && kind !== 'loading') {
+            panelToast.update(message, kind);
+            panelToast = null;
+            return;
+          }
+          const handle = showMeowToast(this.doc, message, kind);
+          panelToast = kind === 'loading' ? handle : null;
+        },
+      })
+    );
     this.selection = new CanvasSelectionController(this.doc, this.win, {
       isEnabled: () => this.preRenderEnhancer.getOptionsReadonly().enableCanvasMultiSelect ?? true,
       isIdle: () => {
@@ -995,6 +1026,8 @@ export class PageBridgeRuntimeHost {
       this.trackGhosts = null;
       this.selection?.dispose();
       this.selection = null;
+      this.objectPanel?.dispose();
+      this.objectPanel = null;
       this.win.removeEventListener('keydown', onGroupHotkey, true);
       staticGroup.dispose();
       this.staticGroup = null;

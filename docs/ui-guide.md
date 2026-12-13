@@ -26,6 +26,27 @@ Tooltip nói rõ phạm vi. `ride_state` chỉ có khi nhãn hỗ trợ. Thẻ k
 Chỉ một menu sidebar được tạo và dùng lại, gắn nút theo viewport như trước.
 Esc hoặc click ra ngoài đóng menu/popover; hủy popover không sửa dữ liệu.
 
+## Bảng object active (Shift+chuột phải trên canvas 3D chính)
+
+```text
++-----------------------------------------------+
+| #7 · TRACK CUBOID                          [×] |
+| Label        [Car v]                           |
+| CVAT  Keyframe [⏮][◀][▶][⏭]                    |
+|       [Outside][Khóa][Che khuất][Ẩn][Keyframe][Ghim] |
+| Meow  Đồng bộ cả track [H][W][L]               |
+|       Lật 180°   [Frame này][Toàn track]       |
+|       Đổi L↔W    [Frame này][Toàn track]       |
+|       Nội suy yaw [2 keyframe kề] [5 v][10 v][Khoảng] |
+|       Toàn track [ride_state] [thuộc tính v][Thuộc tính] |
+| Chi tiết  ride_state [a v] · note [....]       |
++-----------------------------------------------+
+```
+
+Nút CVAT bấm đúng nút trong thẻ sidebar của object; label/attribute đi qua handler của CVAT.
+Thay Shift+click bằng nút tách riêng "Frame này" / "Toàn track". Esc, click ra ngoài hoặc
+active object khác thì đóng bảng.
+
 ## Chọn nhiều: trước → sau
 
 ```text

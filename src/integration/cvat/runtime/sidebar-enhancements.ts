@@ -506,3 +506,108 @@ export function installSidebarEnhancements(doc: Document, win: Window): () => vo
     removeGuard();
   };
 }
+
+/** CVAT label as passed to the sidebar card (cvat-core Label). */
+export interface SidebarLabelLike {
+  readonly id: number;
+  readonly name: string;
+  readonly attributes?: readonly {
+    readonly id: number;
+    readonly name: string;
+    readonly mutable: boolean;
+    readonly inputType?: string;
+    readonly input_type?: string;
+    readonly values?: readonly string[];
+  }[];
+}
+
+export interface SidebarObjectControls {
+  readonly card: Element;
+  readonly state: CvatObjectStateLike;
+  readonly labels: readonly SidebarLabelLike[];
+  /** CVAT's own label change for this card (ObjectItem `changeLabel`), else via `updateState`. */
+  readonly changeLabel: ((labelId: number) => boolean) | null;
+  /** CVAT's own attribute change (ObjectItem `changeAttribute`), else via `updateState`. */
+  readonly changeAttribute: ((attributeId: number, value: string) => boolean) | null;
+}
+
+function isLabelList(value: unknown): value is SidebarLabelLike[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { id?: unknown }).id === 'number' &&
+        typeof (item as { name?: unknown }).name === 'string'
+    )
+  );
+}
+
+/**
+ * The sidebar card of `clientID` with the handlers CVAT passes to it. Walks up the card's React
+ * fiber like `resolveSidebarObjectContext`, collecting the first `objectState`, `labels`,
+ * `changeLabel`, `changeAttribute` and `updateState` props found for this object.
+ */
+export function resolveSidebarObjectControls(
+  doc: Document,
+  clientID: number
+): SidebarObjectControls | null {
+  if (!Number.isSafeInteger(clientID) || clientID < 0) return null;
+  const card = resolveTargetCard(doc, clientID);
+  if (!card) return null;
+  let state: CvatObjectStateLike | null = null;
+  let labels: SidebarLabelLike[] | null = null;
+  let changeLabel: ((label: unknown) => unknown) | null = null;
+  let changeAttribute: ((id: number, value: string) => unknown) | null = null;
+  let updateState: ((state: unknown) => unknown) | null = null;
+  let fiber = getReactFiber(card);
+  for (let depth = 0; fiber && depth < 20; depth++, fiber = fiber?.return ?? undefined) {
+    const props = fiber.memoizedProps;
+    if (!props) continue;
+    const candidate = props.objectState as CvatObjectStateLike | undefined;
+    if (!state && candidate && typeof candidate === 'object' && candidate.clientID === clientID)
+      state = candidate;
+    if (!labels && isLabelList(props.labels)) labels = props.labels;
+    if (!changeLabel && typeof props.changeLabel === 'function')
+      changeLabel = props.changeLabel as (label: unknown) => unknown;
+    if (!changeAttribute && typeof props.changeAttribute === 'function')
+      changeAttribute = props.changeAttribute as (id: number, value: string) => unknown;
+    if (!updateState && typeof props.updateState === 'function')
+      updateState = props.updateState as (state: unknown) => unknown;
+  }
+  if (!state || state.shapeType !== 'cuboid') return null;
+  const objectState = state;
+  const labelList = labels ?? [];
+  const findLabel = (id: number): SidebarLabelLike | undefined =>
+    labelList.find((label) => label.id === id);
+  return {
+    card,
+    state: objectState,
+    labels: labelList,
+    changeLabel:
+      changeLabel || updateState
+        ? (labelId) => {
+            const label = findLabel(labelId);
+            if (!label) return false;
+            if (changeLabel) changeLabel(label);
+            else {
+              (objectState as { label?: unknown }).label = label;
+              updateState!(objectState);
+            }
+            return true;
+          }
+        : null,
+    changeAttribute:
+      changeAttribute || updateState
+        ? (attributeId, value) => {
+            if (changeAttribute) changeAttribute(attributeId, value);
+            else {
+              objectState.attributes = { [attributeId]: value };
+              updateState!(objectState);
+            }
+            return true;
+          }
+        : null,
+  };
+}

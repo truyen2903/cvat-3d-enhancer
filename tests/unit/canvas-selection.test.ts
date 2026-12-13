@@ -153,13 +153,14 @@ describe('CanvasSelectionController', () => {
     controller.dispose();
   });
 
-  it('Shift+click on the selected target deselects it and picking another replaces it (max pair)', () => {
-    const { controller, shiftClick, entries } = setup();
+  it('Shift+click adds every picked target and Shift+click on a selected one deselects it', () => {
+    const { controller, shiftClick } = setup();
     shiftClick(client(0.5, 0));
     shiftClick(client(-0.5, 0.5));
-    expect(controller.ids()).toEqual([3]);
-    expect(entries[2]!.cuboid.setColor).toHaveBeenLastCalledWith('#123456');
+    expect([...controller.ids()].sort()).toEqual([2, 3]);
     shiftClick(client(-0.5, 0.5));
+    expect(controller.ids()).toEqual([2]);
+    shiftClick(client(0.5, 0));
     expect(controller.size).toBe(0);
     controller.dispose();
   });
@@ -319,6 +320,15 @@ describe('CanvasSelectionController', () => {
     expect(controller.select([2, 3, 99])).toBe(2);
     expect(controller.ids().sort()).toEqual([2, 3]);
     expect(entries[2]!.cuboid.setColor).toHaveBeenCalledWith(SELECTION_HIGHLIGHT_COLOR);
+    controller.dispose();
+  });
+
+  it('leaves Shift+right-click inside the selection to the active-object panel', () => {
+    const { controller, shiftClick, fire } = setup();
+    shiftClick(client(0.5, 0));
+    const event = fire('contextmenu', client(0.5, 0), { button: 2, shiftKey: true });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
     controller.dispose();
   });
 

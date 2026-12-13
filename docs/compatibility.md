@@ -209,7 +209,7 @@ Automated fixtures exercise these contracts, lock refusal, shortest-angle interp
 
 Workspace option **Shift+click / Shift+drag: multi-select boxes on the 3D canvas** (default on).
 
-Interactions: Shift+click picks a target (CVAT's active object stays the source); Shift+left-drag draws a DOM marquee and selects boxes whose projected centers fall inside; Shift+Alt+drag/click removes; right-click inside the selection opens the Meow menu; Esc, frame change or activating another object clears. Shift+click on the selected target deselects it (no role swap; use the menu's "Đặt làm gốc").
+Interactions: Shift+click adds a target, any number of them (CVAT's active object stays the source; pair actions such as swap appear only while exactly one target is selected); Shift+left-drag draws a DOM marquee and selects boxes whose projected centers fall inside; Shift+Alt+drag/click removes; right-click inside the selection opens the Meow menu; Esc, frame change or activating another object clears. Shift+click on the selected target deselects it (no role swap; use the menu's "Đặt làm gốc").
 
 Scope: **only the main 3D perspective canvas** (`.cvat-canvas3d-perspective`). In Top, Side and Front views, and in zoomed/maximized ortho canvases, Meow registers no selection behavior at all: Shift+click/drag there is left completely to CVAT and to Meow's ortho editor. Listeners are registered on `window` in the capture phase and only intercept events whose target is the perspective canvas while Shift is held (or, for the context menu, while a selection exists and CVAT is idle). A right-click that follows a right-button camera drag (>5 px) is not intercepted. Nothing runs per render frame or per Redux update while idle; projection and picking run once on mouse release.
 
@@ -308,6 +308,24 @@ The remaining notes from the earlier verification of `canvas3dView.ts` / `canvas
 Limits: only frame f is written; neighbor pinning assumes linear interpolation; locked and outside objects are skipped (pairs refuse); selection is lost on frame change; no selection in Top/Side/Front/zoomed views (by design).
 
 Existing sidebar buttons (H/W/L, 180°, L↔W, Yaw, Attr, RS) keep their native `ObjectState`/`__internal.save` writes (the same cvat-core call as `ObjectState.save()`), and now also run the same Redux refresh after writing so CVAT's Undo/Redo state is current. The single-frame 180° and H/W/L paths still emit a `canvas.edited` event (cvat-ui's own `updateAnnotationsAsync`), which records one extra equal-valued history entry; replacing that event with the Redux refresh was left out to keep behavior and tests unchanged until verified on a live job.
+
+## 17. Active-object panel (Shift+right-click)
+
+With the multi-select option on, Shift+right-click on the main 3D perspective canvas opens a
+floating panel for CVAT's active object (no panel and a hint toast when nothing is active).
+A right-button camera drag (>5 px), a draw/group/merge/split mode and other canvases are left
+to CVAT; a plain right-click still opens the selection menu. The panel mirrors the object's
+sidebar card: label, keyframe first/previous/next/last, outside, lock, occluded, hidden,
+keyframe, pinned and the label's attributes. Native controls are clicked on the card itself,
+and label / attribute edits call the `changeLabel` / `changeAttribute` handlers CVAT passes to
+the card (falling back to the card's `updateState`), so CVAT's history and Redux record them.
+The card must be present in the sidebar object list; a missing control is shown disabled.
+Meow tools reuse the card buttons' functions: H/W/L sync the whole track; 180° and L↔W have
+separate "Frame này" and "Toàn track" buttons; yaw interpolates between the neighbor keyframes
+or over a chosen keyframe range; ride_state and mutable attributes apply to the whole track.
+A locked object disables edits except the lock toggle. The panel re-reads the object every
+300 ms while open, follows frame changes and closes with Esc, a click outside or when another
+object becomes active.
 
 ## Large-scene native hot paths
 

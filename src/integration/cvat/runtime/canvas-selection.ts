@@ -472,23 +472,20 @@ export class CanvasSelectionController {
     );
   }
 
-  /** Shift+click: pair-mode keeps at most one target besides the active source. */
+  /** Shift+click adds a target (any number); on a selected one, or with Alt, removes it. */
   private pick(id: number, remove: boolean): void {
     const active = this.host.getActiveClientID();
     const next = new Set(this.selected);
-    if (remove || next.has(id)) {
-      next.delete(id);
-    } else if (id !== active) {
-      const targets = [...next].filter((x) => x !== active);
-      if (targets.length === 1) next.delete(targets[0]!);
-      next.add(id);
-    }
+    if (remove || next.has(id)) next.delete(id);
+    else if (id !== active) next.add(id);
     this.setSelected(next);
   }
 
   private onContextMenu(event: MouseEvent): void {
     const down = this.rightDown;
     this.rightDown = null;
+    // Shift+right-click belongs to the active-object panel.
+    if (event.shiftKey) return;
     if (this.disposed || this.selected.size === 0 || !this.host.isEnabled()) return;
     if (!this.host.isIdle()) return; // CVAT's draw / group / merge / split own the right click
     const canvas = this.resolveCanvas(event.target);
